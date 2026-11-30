@@ -11,7 +11,7 @@ from sdas.simulation import simulate
 
 
 def test_shapes_et_contrainte_simplexe():
-    data = simulate(SimulationConfig(P=3, M=10, beta=2.0, seed=0))
+    data = simulate(SimulationConfig(P=3, M=10, beta=2.0))
     assert data.H.shape == (10, 3)
     assert data.alpha_reel.shape == (3,)
     assert data.h_r.shape == (10,)
@@ -27,12 +27,13 @@ def test_shapes_et_contrainte_simplexe():
     assert np.all((data.H >= 0) & (data.H <= 1))
 
 
-def test_reproductibilite_avec_seed():
-    a = simulate(SimulationConfig(seed=123))
-    b = simulate(SimulationConfig(seed=123))
-    assert np.array_equal(a.x, b.x)
-    assert np.array_equal(a.H, b.H)
-    assert np.array_equal(a.alpha_reel, b.alpha_reel)
+def test_nouveaux_tirages_a_chaque_appel():
+    # aucune graine n'est fixée : deux appels doivent donner des tirages différents
+    a = simulate(SimulationConfig(P=3, M=10))
+    b = simulate(SimulationConfig(P=3, M=10))
+    assert not np.array_equal(a.x, b.x)
+    assert not np.array_equal(a.H, b.H)
+    assert not np.array_equal(a.alpha_reel, b.alpha_reel)
 
 
 def test_config_invalide():
@@ -45,7 +46,7 @@ def test_config_invalide():
 
 
 def test_crlb_symetrique_definie_positive():
-    data = simulate(SimulationConfig(P=4, M=8, seed=2))
+    data = simulate(SimulationConfig(P=4, M=8))
     crlb = cramer_rao_bound(data.H, data.h_r)
     assert crlb.shape == (4, 4)
     assert np.allclose(crlb, crlb.T)
@@ -53,7 +54,7 @@ def test_crlb_symetrique_definie_positive():
 
 
 def test_fisher_definie_positive_et_inverse_de_crlb():
-    data = simulate(SimulationConfig(P=4, M=8, seed=2))
+    data = simulate(SimulationConfig(P=4, M=8))
     fisher = fisher_information(data.H, data.h_r)
     assert np.allclose(fisher, fisher.T)
     assert np.all(np.linalg.eigvalsh(fisher) > 0)
@@ -61,17 +62,18 @@ def test_fisher_definie_positive_et_inverse_de_crlb():
     assert np.allclose(crlb @ fisher, np.eye(4), atol=1e-8)
 
 
-def test_monte_carlo_crlb_reproductible_et_definie_positive():
-    config = SimulationConfig(P=3, M=8, seed=0)
-    moy1 = monte_carlo_crlb(config, n_simulations=10, seed=7)
-    moy2 = monte_carlo_crlb(config, n_simulations=10, seed=7)
-    assert moy1.shape == (3, 3)
-    assert np.allclose(moy1, moy2)  # reproductible avec la même graine
-    assert np.all(np.linalg.eigvalsh(moy1) > 0)
+def test_monte_carlo_crlb_definie_positive():
+    config = SimulationConfig(P=3, M=8)
+    moy = monte_carlo_crlb(config, n_simulations=10)
+    assert moy.shape == (3, 3)
+    assert np.allclose(moy, moy.T)
+    assert np.all(np.linalg.eigvalsh(moy) > 0)
+    with pytest.raises(ValueError, match="n_simulations"):
+        monte_carlo_crlb(config, n_simulations=0)
 
 
 def test_estimation_sans_bruit_retrouve_alpha():
-    data = simulate(SimulationConfig(P=3, M=6, seed=3))
+    data = simulate(SimulationConfig(P=3, M=6))
     alpha_true = np.array([0.5, 0.3, 0.2])  # sur le simplexe
     x_sans_bruit = data.H @ alpha_true
     estime = estimate(data.H, x_sans_bruit, method="lstsq_simplexe")
@@ -79,13 +81,13 @@ def test_estimation_sans_bruit_retrouve_alpha():
 
 
 def test_estimation_respecte_le_simplexe():
-    data = simulate(SimulationConfig(P=4, M=12, seed=5))
+    data = simulate(SimulationConfig(P=4, M=12))
     a = estimate(data.H, data.x, method="lstsq_simplexe")
     assert np.all(a >= -1e-8)
     assert np.isclose(np.sum(a), 1.0, atol=1e-8)
 
 
 def test_methode_inconnue_non_definie():
-    data = simulate(SimulationConfig(seed=4))
+    data = simulate(SimulationConfig(P=3, M=6))
     with pytest.raises(NotImplementedError):
         estimate(data.H, data.x, method="maximum_vraisemblance")

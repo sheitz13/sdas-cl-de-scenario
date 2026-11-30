@@ -1,10 +1,10 @@
 # sdas-cl-de-scenario
 
 Simulation de données et estimation de coefficients de mélange : on cherche à
-reconstruire un scénario observé (« réel ») comme **combinaison linéaire de `P`
+reconstruire un scénario observé (« réel ») comme **combinaison convexe de `P`
 scénarios de référence**, à partir des mesures bruitées de `M` capteurs (`M >= P`).
 
-La spécification complète du problème est dans [`Propre.md`](Propre.md).
+La spécification complète du problème est dans [`probleme.md`](probleme.md).
 
 ## Installation et exécution (avec uv)
 
@@ -13,21 +13,53 @@ Toutes les commandes uv utiles sont listées dans [`uv.md`](uv.md).
 ```bash
 uv sync                                          # crée .venv et installe les dépendances
 uv run sdas                                      # simulation avec les paramètres par défaut
-uv run sdas --P 4 --M 12 --beta 5 --seed 1       # simulation avec tes paramètres
+uv run sdas --P 4 --M 12 --beta 5               # simulation avec tes paramètres
 uv run sdas --P 4 --M 12 --beta 5 --mc 200       # + CRLB moyennée sur 200 simulations (Monte-Carlo)
 uv run pytest                                    # lance les tests
 uv run ruff check . && uv run ruff format .      # lint + formatage
 ```
 
+> Pas d'option `--seed` : chaque exécution produit de nouveaux tirages aléatoires.
+
+## Paramètres de la simulation
+
+Tous les paramètres sont fixés en début de programme (classe `SimulationConfig` dans
+`src/sdas/config.py`, ou en ligne de commande via `sdas --help`) :
+
+| Paramètre | Rôle |
+| --- | --- |
+| `P` / `M` | nombre de scénarios de référence / nombre de capteurs (`M >= P`) |
+| `beta` | dispersion des scénarios de référence : `h[i,j] = U**beta` avec `U ~ U[0,1]` (`beta` grand = scénarios creux, bien discriminants ; `beta` proche de 0 = tous les scénarios proches de `(1,...,1)`, donc mal identifiables) |
+| `modele` | loi de `alpha_reel` sur le simplexe (pour l'instant, seul `modele = 1` est défini) |
+| `dirichlet_alpha` | concentration de la loi de Dirichlet de `alpha_reel` (voir ci-dessous) |
+
+### À quoi correspond `dirichlet_alpha` ?
+
+Avec `modele = 1`, les vrais coefficients de mélange sont tirés selon
+`Dirichlet(dirichlet_alpha, ..., dirichlet_alpha)` (`P` composantes) :
+
+- **`dirichlet_alpha = 1.0` (défaut)** : loi **uniforme sur le simplexe** — tous les
+  vecteurs `alpha >= 0` de somme 1 sont équiprobables, c'est-à-dire tous les mélanges
+  convexes des scénarios de référence sont possibles ;
+- **`dirichlet_alpha < 1`** (ex. `0.1`) : `alpha_reel` devient **creux** — presque tout
+  le poids est sur un ou deux scénarios (concentration vers les sommets du simplexe) ;
+- **`dirichlet_alpha > 1`** (ex. `5`) : `alpha_reel` est resserré autour du centre
+  `(1/P, ..., 1/P)` — les `P` scénarios sont mélangés à parts à peu près égales.
+
+Dans tous les cas, `E[alpha[j]] = 1/P` : la moyenne ne change pas, seule la dispersion
+change. Marginalement, `alpha[j] ~ Beta(dirichlet_alpha, (P-1) * dirichlet_alpha)`.
+
+Exemple : `uv run sdas --P 4 --M 12 --beta 5 --dirichlet-alpha 0.3` (mélange creux).
+
 ## Structure du projet
 
 ```
 sdas-cl-de-scenario/
-├── Propre.md            # spécification du problème
+├── probleme.md          # spécification du problème
 ├── uv.md                # commandes uv utiles
 ├── pyproject.toml       # métadonnées, dépendances, config ruff/pytest
 ├── src/sdas/            # code source (layout src)
-│   ├── config.py        # paramètres de la simulation (P, M, beta, modele, seed...)
+│   ├── config.py        # paramètres de la simulation (P, M, beta, modele, dirichlet_alpha...)
 │   ├── simulation.py    # génération des données : H, alpha_reel, h_r, x
 │   ├── model.py         # information de Fisher et borne de Cramér-Rao (indépendante de l'estimateur)
 │   ├── experiments.py   # Monte-Carlo de la CRLB (moyenne sur plusieurs tirages)

@@ -133,3 +133,5 @@ Il reste à définir les méthodes d'estimation, puis à comparer `alpha_estime`
 | `Loi des x[i]`    | Exponentielle d'espérance `h_r[i] = (H · alpha_reel)[i]`              |
 
 Tous ces paramètres sont fixés au début du programme, avant toute génération de données.
+
+Remarque : aucune graine aléatoire (`seed`) n'est fixée, à dessein — chaque exécution du programme produit de nouveaux tirages (H, `alpha_reel`, x).

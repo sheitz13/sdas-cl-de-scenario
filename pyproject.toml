@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sdas-cl-de-scenario"
 version = "0.1.0"
-description = "Simulation de données et estimation de coefficients de mélange : reconstruction d'un scénario réel comme combinaison linéaire de scénarios de référence (cf. Propre.md)."
+description = "Simulation de données et estimation de coefficients de mélange : reconstruction d'un scénario réel comme combinaison convexe de scénarios de référence (cf. probleme.md)."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

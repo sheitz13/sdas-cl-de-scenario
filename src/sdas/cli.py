@@ -1,8 +1,10 @@
 """Point d'entrée en ligne de commande.
 
 Exemples :
-    uv run sdas --P 4 --M 12 --beta 5 --seed 1
+    uv run sdas --P 4 --M 12 --beta 5
     uv run sdas --P 4 --M 12 --beta 5 --mc 200   # CRLB moyennée sur 200 simulations
+
+Aucune graine n'est fixée : chaque exécution produit de nouveaux tirages.
 """
 
 from __future__ import annotations
@@ -23,7 +25,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="sdas",
         description=(
             "Simule des mesures de capteurs, estime les coefficients de mélange "
-            "et calcule la borne de Cramér-Rao (cf. Propre.md)."
+            "et calcule la borne de Cramér-Rao (cf. probleme.md). "
+            "Chaque exécution produit de nouveaux tirages aléatoires."
         ),
     )
     parser.add_argument("--P", type=int, default=3, help="nb de scénarios de référence (défaut: 3)")
@@ -44,7 +47,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=1.0,
         help="concentration de la Dirichlet de alpha_reel (défaut: 1 = uniforme)",
     )
-    parser.add_argument("--seed", type=int, default=42, help="graine aléatoire (défaut: 42)")
     parser.add_argument(
         "--methode",
         type=str,
@@ -69,7 +71,6 @@ def main(argv: list[str] | None = None) -> int:
         beta=args.beta,
         modele=args.modele,
         dirichlet_alpha=args.dirichlet_alpha,
-        seed=args.seed,
     )
     data = simulate(config)
 
@@ -80,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"Configuration : P={config.P}, M={config.M}, beta={config.beta}, "
-        f"modele={config.modele}, dirichlet_alpha={config.dirichlet_alpha}, seed={config.seed}"
+        f"modele={config.modele}, dirichlet_alpha={config.dirichlet_alpha}"
     )
     print(f"h_r          = {np.array2string(data.h_r, precision=3)}")
     print(f"x            = {np.array2string(data.x, precision=3)}")
@@ -98,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"sd theorique (sqrt diag CRLB) = {np.array2string(sd_crlb, precision=4)}")
 
     if args.mc > 0:
-        crlb_moy = monte_carlo_crlb(config, n_simulations=args.mc, seed=args.seed)
+        crlb_moy = monte_carlo_crlb(config, n_simulations=args.mc)
         print(f"CRLB moyenne sur {args.mc} simulations (Monte-Carlo) =")
         print(np.array2string(crlb_moy, precision=4))
         print(f"sd moyens = {np.array2string(np.sqrt(np.diag(crlb_moy)), precision=4)}")

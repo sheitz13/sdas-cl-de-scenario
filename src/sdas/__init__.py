@@ -2,7 +2,7 @@
 
 On reconstruit un scénario observé (« réel ») comme combinaison convexe de
 scénarios de référence (alpha >= 0, somme = 1), à partir de mesures bruitées
-de capteurs (cf. Propre.md).
+de capteurs (cf. probleme.md).
 """
 
 from sdas.config import SimulationConfig

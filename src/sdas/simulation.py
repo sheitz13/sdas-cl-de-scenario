@@ -1,4 +1,4 @@
-"""Génération des données selon le protocole décrit dans Propre.md."""
+"""Génération des données selon le protocole décrit dans probleme.md."""
 
 from __future__ import annotations
 
@@ -56,11 +56,12 @@ def sample_x(h_r: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 def simulate(config: SimulationConfig, rng: np.random.Generator | None = None) -> SimulationData:
     """Lance une simulation complète et retourne les données générées.
 
-    Si `rng` est fourni, il est utilisé à la place de la graine `config.seed`
-    (utile pour enchaîner plusieurs simulations avec un même générateur).
+    Si `rng` est fourni, il est utilisé ; sinon un nouveau générateur est créé
+    depuis l'entropie du système. Aucune graine n'étant fixée, chaque appel
+    produit de nouveaux tirages.
     """
     if rng is None:
-        rng = np.random.default_rng(config.seed)
+        rng = np.random.default_rng()
     H = sample_H(config, rng)
     alpha_reel = sample_alpha_reel(config, rng)
     # État réel : combinaison convexe des scénarios de référence (h_r dans [0, 1]).

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class SimulationConfig:
-    """Paramètres de la simulation (cf. « Paramètres de la simulation » dans Propre.md).
+    """Paramètres de la simulation (cf. « Paramètres de la simulation » dans probleme.md).
 
     Attributes:
         P: nombre de scénarios de référence S1, ..., SP.
@@ -17,7 +17,9 @@ class SimulationConfig:
             (1 = uniforme sur le simplexe, via une loi de Dirichlet).
         dirichlet_alpha: paramètre de concentration de la Dirichlet de alpha_reel
             (1 = uniforme sur le simplexe ; < 1 = alpha_reel creux ; > 1 = resserré).
-        seed: graine du générateur aléatoire (None = aléatoire à chaque exécution).
+
+    Remarque : aucune graine (`seed`) n'est prévue, à dessein — chaque appel
+    produit de nouveaux tirages aléatoires.
     """
 
     P: int = 3
@@ -25,7 +27,6 @@ class SimulationConfig:
     beta: float = 2.0
     modele: int = 1
     dirichlet_alpha: float = 1.0
-    seed: int | None = 42
 
     def __post_init__(self) -> None:
         if self.P < 1:
