@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sdas-cl-de-scenario"
+version = "0.1.0"
+description = "Simulation de données et estimation de coefficients de mélange : reconstruction d'un scénario réel comme combinaison linéaire de scénarios de référence (cf. Propre.md)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.17.1",
+]
+
+[project.scripts]
+sdas = "sdas.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sdas"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
