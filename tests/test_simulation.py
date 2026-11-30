@@ -5,7 +5,8 @@ import pytest
 
 from sdas.config import SimulationConfig
 from sdas.estimation import estimate
-from sdas.model import cramer_rao_bound
+from sdas.experiments import monte_carlo_crlb
+from sdas.model import cramer_rao_bound, fisher_information
 from sdas.simulation import simulate
 
 
@@ -49,6 +50,24 @@ def test_crlb_symetrique_definie_positive():
     assert crlb.shape == (4, 4)
     assert np.allclose(crlb, crlb.T)
     assert np.all(np.linalg.eigvalsh(crlb) > 0)
+
+
+def test_fisher_definie_positive_et_inverse_de_crlb():
+    data = simulate(SimulationConfig(P=4, M=8, seed=2))
+    fisher = fisher_information(data.H, data.h_r)
+    assert np.allclose(fisher, fisher.T)
+    assert np.all(np.linalg.eigvalsh(fisher) > 0)
+    crlb = cramer_rao_bound(data.H, data.h_r)
+    assert np.allclose(crlb @ fisher, np.eye(4), atol=1e-8)
+
+
+def test_monte_carlo_crlb_reproductible_et_definie_positive():
+    config = SimulationConfig(P=3, M=8, seed=0)
+    moy1 = monte_carlo_crlb(config, n_simulations=10, seed=7)
+    moy2 = monte_carlo_crlb(config, n_simulations=10, seed=7)
+    assert moy1.shape == (3, 3)
+    assert np.allclose(moy1, moy2)  # reproductible avec la même graine
+    assert np.all(np.linalg.eigvalsh(moy1) > 0)
 
 
 def test_estimation_sans_bruit_retrouve_alpha():

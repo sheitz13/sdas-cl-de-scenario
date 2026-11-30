@@ -1,7 +1,8 @@
 """Point d'entrée en ligne de commande.
 
-Exemple :
+Exemples :
     uv run sdas --P 4 --M 12 --beta 5 --seed 1
+    uv run sdas --P 4 --M 12 --beta 5 --mc 200   # CRLB moyennée sur 200 simulations
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ import numpy as np
 
 from sdas.config import SimulationConfig
 from sdas.estimation import estimate
-from sdas.model import cramer_rao_bound
+from sdas.experiments import monte_carlo_crlb
+from sdas.model import cramer_rao_bound, fisher_information
 from sdas.simulation import simulate
 
 
@@ -20,7 +22,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="sdas",
         description=(
-            "Simule des mesures de capteurs et estime les coefficients de mélange (cf. Propre.md)."
+            "Simule des mesures de capteurs, estime les coefficients de mélange "
+            "et calcule la borne de Cramér-Rao (cf. Propre.md)."
         ),
     )
     parser.add_argument("--P", type=int, default=3, help="nb de scénarios de référence (défaut: 3)")
@@ -48,6 +51,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="lstsq_simplexe",
         help="méthode d'estimation de alpha (défaut: lstsq_simplexe)",
     )
+    parser.add_argument(
+        "--mc",
+        type=int,
+        default=0,
+        metavar="N",
+        help="moyenne la CRLB sur N simulations Monte-Carlo (défaut: 0 = désactivé)",
+    )
     return parser.parse_args(argv)
 
 
@@ -65,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
 
     a_reel = data.alpha_reel
     a_estime = estimate(data.H, data.x, method=args.methode)
+    fisher = fisher_information(data.H, data.h_r)
     crlb = cramer_rao_bound(data.H, data.h_r)
 
     print(
@@ -76,11 +87,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"alpha_reel   = {np.array2string(a_reel, precision=4)} (somme = {a_reel.sum():.6f})")
     print(
         f"alpha_estime = {np.array2string(a_estime, precision=4)} "
-        f"(somme = {a_estime.sum():.6f}, min = {a_estime.min():.2e})"
+        f"(methode {args.methode}, somme = {a_estime.sum():.6f}, min = {a_estime.min():.2e})"
     )
     print(f"|erreur|     = {np.array2string(np.abs(a_estime - a_reel), precision=4)}")
+    print("I(alpha) (Fisher) =")
+    print(np.array2string(fisher, precision=4))
+    print("CRLB = I(alpha)^-1 =")
+    print(np.array2string(crlb, precision=4))
     sd_crlb = np.sqrt(np.diag(crlb))
-    print(f"sd theorique (diag. CRLB) = {np.array2string(sd_crlb, precision=4)}")
+    print(f"sd theorique (sqrt diag CRLB) = {np.array2string(sd_crlb, precision=4)}")
+
+    if args.mc > 0:
+        crlb_moy = monte_carlo_crlb(config, n_simulations=args.mc, seed=args.seed)
+        print(f"CRLB moyenne sur {args.mc} simulations (Monte-Carlo) =")
+        print(np.array2string(crlb_moy, precision=4))
+        print(f"sd moyens = {np.array2string(np.sqrt(np.diag(crlb_moy)), precision=4)}")
     return 0
 
 

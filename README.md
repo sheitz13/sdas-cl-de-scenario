@@ -14,6 +14,7 @@ Toutes les commandes uv utiles sont listées dans [`uv.md`](uv.md).
 uv sync                                          # crée .venv et installe les dépendances
 uv run sdas                                      # simulation avec les paramètres par défaut
 uv run sdas --P 4 --M 12 --beta 5 --seed 1       # simulation avec tes paramètres
+uv run sdas --P 4 --M 12 --beta 5 --mc 200       # + CRLB moyennée sur 200 simulations (Monte-Carlo)
 uv run pytest                                    # lance les tests
 uv run ruff check . && uv run ruff format .      # lint + formatage
 ```
@@ -28,7 +29,8 @@ sdas-cl-de-scenario/
 ├── src/sdas/            # code source (layout src)
 │   ├── config.py        # paramètres de la simulation (P, M, beta, modele, seed...)
 │   ├── simulation.py    # génération des données : H, alpha_reel, h_r, x
-│   ├── model.py         # borne de Cramér-Rao
+│   ├── model.py         # information de Fisher et borne de Cramér-Rao (indépendante de l'estimateur)
+│   ├── experiments.py   # Monte-Carlo de la CRLB (moyenne sur plusieurs tirages)
 │   ├── estimation.py    # méthodes d'estimation de alpha sous contrainte simplexe
 │   ├── cli.py           # point d'entrée `sdas` (ligne de commande)
 │   └── __main__.py      # permet `python -m sdas`

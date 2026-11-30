@@ -53,9 +53,14 @@ def sample_x(h_r: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return rng.exponential(scale=h_r)
 
 
-def simulate(config: SimulationConfig) -> SimulationData:
-    """Lance une simulation complète et retourne les données générées."""
-    rng = np.random.default_rng(config.seed)
+def simulate(config: SimulationConfig, rng: np.random.Generator | None = None) -> SimulationData:
+    """Lance une simulation complète et retourne les données générées.
+
+    Si `rng` est fourni, il est utilisé à la place de la graine `config.seed`
+    (utile pour enchaîner plusieurs simulations avec un même générateur).
+    """
+    if rng is None:
+        rng = np.random.default_rng(config.seed)
     H = sample_H(config, rng)
     alpha_reel = sample_alpha_reel(config, rng)
     # État réel : combinaison convexe des scénarios de référence (h_r dans [0, 1]).

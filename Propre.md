@@ -68,7 +68,13 @@ X = H · alpha        (avec alpha sur le simplexe)
 1. **Simuler les données** : générer des scénarios de référence aléatoires, tirer les vrais coefficients de mélange sur le simplexe, puis générer les mesures des capteurs.
 2. **Estimer les coefficients de mélange** `alpha` (sur le simplexe) qui expriment le scénario mesuré comme combinaison convexe des scénarios de référence.
 
-Avant même d'estimer les coefficients de mélange selon une méthode à définir, on calculera la borne de Cramér-Rao (version non contrainte pour l'instant ; une version contrainte sur le simplexe pourra être ajoutée plus tard).
+Avant même d'estimer les coefficients de mélange selon une méthode à définir, on **calcule** la borne de Cramér-Rao — elle ne dépend que du modèle, pas de l'estimateur choisi (version non contrainte pour l'instant ; une version contrainte sur le simplexe pourra être ajoutée plus tard) :
+
+```
+I(alpha) = H^T diag(1 / h_r[i]^2) H        et        CRLB = I(alpha)^-1
+```
+
+Comme `H` et `h_r` sont aléatoires, on peut aussi moyenner la CRLB sur plusieurs tirages (Monte-Carlo) pour étudier son comportement en fonction de `beta`, `P`, `M`...
 
 ## Protocole de génération des données
 
@@ -109,6 +115,7 @@ Chaque `x[i]` est tiré selon une loi exponentielle **d'espérance `h_r[i]`** (c
 
 ## Exploitation des résultats
 
+- la borne de Cramér-Rao `CRLB = (H^T diag(1/h_r[i]^2) H)^-1` est calculée à chaque simulation (elle est indépendante de l'estimateur), et peut être moyennée en Monte-Carlo ;
 - `alpha_reel` est connu par construction (tiré à l'étape 2) ;
 - connaissant `x[i]` et `h[i,j]`, on calcule des coefficients de mélange **estimés** `alpha_estime` par une méthode d'estimation **sous contrainte** (`alpha_estime[j] >= 0`, somme égale à 1) — par exemple des moindres carrés contraints.
 
