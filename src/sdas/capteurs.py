@@ -14,6 +14,7 @@ de Sherman-Morrison. Coût : une inversion P x P par capteur, O(M P^3) au total.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 
 import numpy as np
 
@@ -123,3 +124,57 @@ def retrait_glouton(
         retires.append(restants[i_local])
         del restants[i_local]
     return H[restants], h_r[restants], retires
+
+
+def courbe_bcr_exhaustive(
+    H: np.ndarray, h_r: np.ndarray, critere: str = "h_r"
+) -> list[tuple[int, float]]:
+    """Critère minimal atteignable pour chaque nombre de capteurs restants.
+
+    Pour chaque `m` de M jusqu'à P, évalue le critère pour **tous** les
+    sous-ensembles de `m` capteurs (toutes les possibilités de retrait à
+    chaque étape, et ainsi de suite) et retient le minimum : c'est la meilleure
+    précision théorique atteignable en gardant `m` capteurs.
+
+    Coût exponentiel : sum_m C(M, m) inversions P x P — à réserver aux M
+    modestes (M <= ~16).
+
+    Retourne une liste de couples (m, valeur_min) avec m décroissant de M à P.
+    """
+    M, P = H.shape
+    if M < P:
+        raise ValueError(f"M ({M}) doit être >= P ({P})")
+    points: list[tuple[int, float]] = []
+    for m in range(M, P - 1, -1):
+        valeurs = []
+        for ss in combinations(range(M), m):
+            indices = list(ss)
+            bcr_sub = cramer_rao_bound(H[indices], h_r[indices])  # BCR par la définition
+            # critère évalué avec le H COMPLET : comparable entre sous-ensembles
+            # de tailles différentes (variance de prédiction sur tous les capteurs)
+            valeurs.append(valeur_critere(H, bcr_sub, critere))
+        points.append((m, float(min(valeurs))))
+    return points
+
+
+def courbe_bcr_gloutonne(
+    H: np.ndarray, h_r: np.ndarray, critere: str = "h_r"
+) -> list[tuple[int, float]]:
+    """Valeurs du critère le long du chemin de retrait glouton.
+
+    À chaque étape on retire le meilleur candidat (i*) sur les capteurs
+    restants et on évalue le critère avec la BCR recalculée par la définition.
+    Retourne une liste de couples (m, valeur) avec m décroissant de M à P.
+    """
+    M, P = H.shape
+    restants = list(range(M))
+    points = [(M, valeur_critere(H, cramer_rao_bound(H, h_r), critere))]
+    while len(restants) > P:
+        H_c = H[restants]
+        h_c = h_r[restants]
+        i_local = classement_capteurs(H_c, h_c, critere=critere).i_star
+        del restants[i_local]
+        bcr_c = cramer_rao_bound(H[restants], h_r[restants])
+        # critère avec le H complet, comme dans `classement_capteurs`
+        points.append((len(restants), valeur_critere(H, bcr_c, critere)))
+    return points

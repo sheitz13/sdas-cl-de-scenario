@@ -17,6 +17,8 @@ uv run sdas --P 4 --M 12 --beta 5               # simulation avec tes paramètre
 uv run sdas --P 4 --M 12 --beta 5 --mc 200       # + CRLB moyennée sur 200 simulations (Monte-Carlo)
 uv run sdas --P 3 --M 10 --capteurs              # classement des capteurs à retirer (i* recommandé)
 uv run sdas --P 3 --M 10 --retirer 3             # retrait glouton de 3 capteurs + BCR après retrait
+uv run sdas --P 3 --M 10 --courbe-bcr            # courbe BCR vs nb de capteurs (toutes les possibilités, M <= 18)
+uv run sdas --P 10 --M 100 --courbe-glouton      # courbe BCR vs nb de capteurs le long du retrait glouton (tout M)
 uv run pytest                                    # lance les tests
 uv run ruff check . && uv run ruff format .      # lint + formatage
 ```
@@ -26,6 +28,36 @@ Le retrait de capteurs suit [`theorie_retrait_capteurs.md`](theorie_retrait_capt
 (recalcul direct de l'inverse, sans formule de Sherman-Morrison). Options :
 `--critere {h_r,trace}` (défaut `h_r` : variance de prédiction de la hauteur
 d'eau ; `trace` : EQM sur alpha).
+
+L'option `--courbe-bcr` explore **toutes les possibilités** : pour chaque nombre
+de capteurs restants `m` (de `M` à `P`), elle évalue le critère pour tous les
+sous-ensembles de `m` capteurs et trace la courbe du **minimum** atteignable,
+avec le chemin du retrait glouton superposé en pointillé. Échelle log sur l'axe
+des ordonnées. Coût exponentiel (somme des C(M, m) évaluations) : à réserver aux
+`M` modestes (ex. `M <= 16`).
+
+Affichage : par défaut la courbe est sauvegardée en PNG
+(`schemas/bcr_vs_capteurs.png`, ou le chemin donné par `--png`) — fiable même
+sans écran (SSH/headless) ; avec `--fenetre`, sur une machine avec écran, la
+courbe s'ouvre dans une fenêtre matplotlib interactive :
+
+```bash
+uv run sdas --P 3 --M 10 --courbe-bcr                  # PNG dans schemas/
+uv run sdas --P 3 --M 10 --courbe-bcr --png out.png    # sauvegarde dans out.png
+uv run sdas --P 3 --M 10 --courbe-bcr --fenetre        # fenêtre interactive
+uv run sdas --P 3 --M 10 --courbe-bcr --critere trace  # critère trace(BCR)
+```
+
+À grand `M` (ex. `--P 10 --M 100`), l'exhaustif est impossible (~2^M
+possibilités) : `--courbe-bcr` est alors refusé et on utilise
+**`--courbe-glouton`**, qui trace la même courbe le long du seul chemin de
+retrait glouton (de M à P capteurs restants) pour un coût d'environ M²/2
+calculs de BCR — immédiat même à M=100 :
+
+```bash
+uv run sdas --P 10 --M 100 --courbe-glouton            # PNG dans schemas/
+uv run sdas --P 10 --M 100 --courbe-glouton --fenetre   # fenêtre interactive
+```
 
 > Pas d'option `--seed` : chaque exécution produit de nouveaux tirages aléatoires.
 
@@ -71,7 +103,7 @@ sdas-cl-de-scenario/
 │   ├── config.py        # paramètres de la simulation (P, M, beta, modele, dirichlet_alpha, h0...)
 │   ├── simulation.py    # génération des données : H, alpha_reel, h_r, x
 │   ├── model.py         # information de Fisher et borne de Cramér-Rao (indépendante de l'estimateur)
-│   ├── capteurs.py      # retrait optimal d'un capteur : BCR_{-i} par la définition, classement, retrait glouton
+│   ├── capteurs.py      # retrait optimal d'un capteur : BCR_{-i} par la définition, classement, retrait glouton, courbe exhaustive
 │   ├── experiments.py   # Monte-Carlo de la CRLB et du classement des capteurs
 │   ├── estimation.py    # méthodes d'estimation de alpha sous contrainte simplexe (MC simplexe, EMV Newton)
 │   ├── cli.py           # point d'entrée `sdas` (ligne de commande)

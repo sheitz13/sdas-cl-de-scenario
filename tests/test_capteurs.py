@@ -7,6 +7,8 @@ from sdas.capteurs import (
     bcr_sans_capteur,
     classement_capteurs,
     contribution_fisher,
+    courbe_bcr_exhaustive,
+    courbe_bcr_gloutonne,
     retrait_glouton,
     valeur_critere,
 )
@@ -93,6 +95,49 @@ def test_retrait_glouton_coherent():
     assert retires[0] == cl.i_star
     # les lignes restantes sont bien celles de H d'origine
     assert np.allclose(H_r, data.H[sorted(set(range(10)) - set(retires))])
+
+
+def test_courbe_bcr_exhaustive_decroissante_et_coherente():
+    data = _data(P=3, M=6)
+    for critere in ("trace", "h_r"):
+        points = courbe_bcr_exhaustive(data.H, data.h_r, critere=critere)
+        # un point par taille de M à P
+        assert [m for m, _ in points] == [6, 5, 4, 3]
+        # à m = M : critère de la BCR complète
+        bcr = cramer_rao_bound(data.H, data.h_r)
+        assert np.isclose(points[0][1], valeur_critere(data.H, bcr, critere))
+        # à m = M - 1 : min sur les M sous-ensembles « tous sauf un » = classement
+        cl = classement_capteurs(data.H, data.h_r, critere=critere)
+        assert np.isclose(points[1][1], cl.valeurs_sans.min())
+    # monotonie garantie pour "trace" : I croît (Löwner) avec les capteurs,
+    # donc BCR décroît, donc trace(BCR) croît quand m décroît
+    points = courbe_bcr_exhaustive(data.H, data.h_r, critere="trace")
+    vals = [v for _, v in points]
+    assert all(vals[i] <= vals[i + 1] + 1e-9 for i in range(len(vals) - 1))
+
+
+def test_courbe_bcr_exhaustive_cas_mini_m_egal_p():
+    data = _data(P=2, M=2)
+    points = courbe_bcr_exhaustive(data.H, data.h_r, critere="trace")
+    assert len(points) == 1
+    assert points[0][0] == 2
+    bcr = cramer_rao_bound(data.H, data.h_r)
+    assert np.isclose(points[0][1], np.trace(bcr))
+
+
+def test_courbe_bcr_gloutonne_coherente_avec_retrait_glouton():
+    data = _data(P=3, M=8)
+    for critere in ("trace", "h_r"):
+        points = courbe_bcr_gloutonne(data.H, data.h_r, critere=critere)
+        assert [m for m, _ in points] == [8, 7, 6, 5, 4, 3]
+        # le glouton est toujours au-dessus (ou égal) du min exhaustif
+        exh = dict(courbe_bcr_exhaustive(data.H, data.h_r, critere=critere))
+        for m, v in points:
+            assert v >= exh[m] - 1e-9
+        # cohérence avec retrait_glouton : même valeur finale à m = P
+        H_r, h_r_r, _ = retrait_glouton(data.H, data.h_r, k=8 - 3, critere=critere)
+        bcr_f = cramer_rao_bound(H_r, h_r_r)
+        assert np.isclose(points[-1][1], valeur_critere(data.H, bcr_f, critere))
 
 
 def test_monte_carlo_classement_avec_seed_reproductible_sans_seed_different():
