@@ -32,9 +32,12 @@ class SimulationData:
 
 
 def sample_H(config: SimulationConfig, rng: np.random.Generator) -> np.ndarray:
-    """Étape 1 — matrice H (M x P) des scénarios : h[i, j] = U**beta avec U ~ U[0, 1]."""
+    """Étape 1 — matrice H (M x P) des scénarios, éq. (1) du PDF.
+
+    h[i, j] = h0[i] * U[i, j]**beta avec U ~ U[0, 1] (h0 = 1 partout par défaut).
+    """
     U = rng.uniform(0.0, 1.0, size=(config.M, config.P))
-    return U**config.beta
+    return config.h0[:, np.newaxis] * U**config.beta
 
 
 def sample_alpha_reel(config: SimulationConfig, rng: np.random.Generator) -> np.ndarray:

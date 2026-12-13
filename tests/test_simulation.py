@@ -90,4 +90,4 @@ def test_estimation_respecte_le_simplexe():
 def test_methode_inconnue_non_definie():
     data = simulate(SimulationConfig(P=3, M=6))
     with pytest.raises(NotImplementedError):
-        estimate(data.H, data.x, method="maximum_vraisemblance")
+        estimate(data.H, data.x, method="methode_inexistante")

@@ -15,9 +15,17 @@ uv sync                                          # crée .venv et installe les d
 uv run sdas                                      # simulation avec les paramètres par défaut
 uv run sdas --P 4 --M 12 --beta 5               # simulation avec tes paramètres
 uv run sdas --P 4 --M 12 --beta 5 --mc 200       # + CRLB moyennée sur 200 simulations (Monte-Carlo)
+uv run sdas --P 3 --M 10 --capteurs              # classement des capteurs à retirer (i* recommandé)
+uv run sdas --P 3 --M 10 --retirer 3             # retrait glouton de 3 capteurs + BCR après retrait
 uv run pytest                                    # lance les tests
 uv run ruff check . && uv run ruff format .      # lint + formatage
 ```
+
+Le retrait de capteurs suit [`theorie_retrait_capteurs.md`](theorie_retrait_capteurs.md) :
+`BCR_{-i} = (I - h_i h_i^T / h_r[i]^2)^-1` est calculée **par la définition**
+(recalcul direct de l'inverse, sans formule de Sherman-Morrison). Options :
+`--critere {h_r,trace}` (défaut `h_r` : variance de prédiction de la hauteur
+d'eau ; `trace` : EQM sur alpha).
 
 > Pas d'option `--seed` : chaque exécution produit de nouveaux tirages aléatoires.
 
@@ -29,9 +37,10 @@ Tous les paramètres sont fixés en début de programme (classe `SimulationConfi
 | Paramètre | Rôle |
 | --- | --- |
 | `P` / `M` | nombre de scénarios de référence / nombre de capteurs (`M >= P`) |
-| `beta` | dispersion des scénarios de référence : `h[i,j] = U**beta` avec `U ~ U[0,1]` (`beta` grand = scénarios creux, bien discriminants ; `beta` proche de 0 = tous les scénarios proches de `(1,...,1)`, donc mal identifiables) |
+| `beta` | dispersion des scénarios de référence : `h[i,j] = h0[i] * U**beta` avec `U ~ U[0,1]` (`beta` grand = scénarios creux, bien discriminants ; `beta` proche de 0 = tous les scénarios proches de `(1,...,1)`, donc mal identifiables) |
 | `modele` | loi de `alpha_reel` sur le simplexe (pour l'instant, seul `modele = 1` est défini) |
 | `dirichlet_alpha` | concentration de la loi de Dirichlet de `alpha_reel` (voir ci-dessous) |
+| `h0` | échelle propre à chaque capteur (éq. (1) du PDF) : scalaire appliqué à tous les capteurs, ou vecteur de taille `M` (défaut : 1, rétrocompatible) |
 
 ### À quoi correspond `dirichlet_alpha` ?
 
@@ -59,11 +68,12 @@ sdas-cl-de-scenario/
 ├── uv.md                # commandes uv utiles
 ├── pyproject.toml       # métadonnées, dépendances, config ruff/pytest
 ├── src/sdas/            # code source (layout src)
-│   ├── config.py        # paramètres de la simulation (P, M, beta, modele, dirichlet_alpha...)
+│   ├── config.py        # paramètres de la simulation (P, M, beta, modele, dirichlet_alpha, h0...)
 │   ├── simulation.py    # génération des données : H, alpha_reel, h_r, x
 │   ├── model.py         # information de Fisher et borne de Cramér-Rao (indépendante de l'estimateur)
-│   ├── experiments.py   # Monte-Carlo de la CRLB (moyenne sur plusieurs tirages)
-│   ├── estimation.py    # méthodes d'estimation de alpha sous contrainte simplexe
+│   ├── capteurs.py      # retrait optimal d'un capteur : BCR_{-i} par la définition, classement, retrait glouton
+│   ├── experiments.py   # Monte-Carlo de la CRLB et du classement des capteurs
+│   ├── estimation.py    # méthodes d'estimation de alpha sous contrainte simplexe (MC simplexe, EMV Newton)
 │   ├── cli.py           # point d'entrée `sdas` (ligne de commande)
 │   └── __main__.py      # permet `python -m sdas`
 └── tests/               # tests unitaires (pytest)

@@ -1,0 +1,125 @@
+"""Retrait optimal d'un capteur : classement et retrait glouton.
+
+Théorie dans `theorie_retrait_capteurs.md` : retirer le capteur `i`, c'est
+supprimer la ligne `h_i` de `H`, donc retirer le terme rang-1
+`h_i h_i^T / h_r[i]**2` de l'information de Fisher. La BCR sans le capteur
+`i` est calculée **par la définition** (éq. (13) du PDF) :
+
+    BCR_{-i} = I_{-i}^-1 = (I - h_i h_i^T / h_r[i]**2)^-1
+
+c'est-à-dire par un recalcul direct de l'inverse — on n'utilise pas la formule
+de Sherman-Morrison. Coût : une inversion P x P par capteur, O(M P^3) au total.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from sdas.model import cramer_rao_bound, fisher_information, inverse_robuste
+
+CRITERES = ("trace", "h_r")
+
+
+def contribution_fisher(H: np.ndarray, h_r: np.ndarray, i: int) -> np.ndarray:
+    """Contribution rang-1 du capteur `i` à l'information de Fisher.
+
+    I(alpha) = sum_i h_i h_i^T / h_r[i]**2, donc la contribution du capteur i
+    vaut h_i h_i^T / h_r[i]**2 (matrice P x P de rang 1).
+    """
+    h_i = H[i]
+    return np.outer(h_i, h_i) / h_r[i] ** 2
+
+
+def bcr_sans_capteur(H: np.ndarray, h_r: np.ndarray, i: int) -> np.ndarray:
+    """BCR après retrait du capteur `i`, par la définition : I_{-i}^-1.
+
+    I_{-i} = I - h_i h_i^T / h_r[i]**2 (retrait d'un seul terme rang-1), puis
+    inversion directe (équivalent : sommer les contributions des M-1 capteurs
+    restants, puis inverser). Reste définie positive tant que M - 1 >= P.
+    """
+    I_moins_i = fisher_information(H, h_r) - contribution_fisher(H, h_r, i)
+    return inverse_robuste(I_moins_i)
+
+
+def valeur_critere(H: np.ndarray, bcr: np.ndarray, critere: str) -> float:
+    """Valeur scalaire du critère de précision associé à une BCR.
+
+    - `"trace"` : EQM sur alpha, trace(BCR) (éq. (14) du PDF) ;
+    - `"h_r"`   : variance de prédiction de la hauteur d'eau,
+      trace(H BCR H^T) = somme des Var_pred(h_r[j]).
+    """
+    if critere == "trace":
+        return float(np.trace(bcr))
+    if critere == "h_r":
+        return float(np.trace(H @ bcr @ H.T))
+    raise ValueError(f"critère inconnu : {critere!r} (attendu : {CRITERES})")
+
+
+@dataclass(frozen=True)
+class ClassementCapteurs:
+    """Résultat du classement des capteurs pour le retrait.
+
+    Attributes:
+        critere: critère utilisé ("trace" ou "h_r").
+        capteurs: indices des capteurs triés du plus sûr à retirer (critère
+            minimal) au plus critique (critère maximal).
+        valeurs_sans: valeur du critère après retrait de chaque capteur,
+            dans le même ordre que `capteurs`.
+        valeur_avec: valeur du critère avec tous les capteurs (identique pour
+            tous les capteurs, c'est la BCR complète).
+        i_star: capteur recommandé = argmin_i de la valeur du critère sans i.
+    """
+
+    critere: str
+    capteurs: np.ndarray
+    valeurs_sans: np.ndarray
+    valeur_avec: float
+    i_star: int
+
+
+def classement_capteurs(H: np.ndarray, h_r: np.ndarray, critere: str = "h_r") -> ClassementCapteurs:
+    """Calcule BCR_{-i} pour chaque capteur et classe les capteurs à retirer.
+
+    Le capteur retenu pour le retrait est celui dont le retrait dégrade le
+    moins la précision théorique (critère minimal) : c'est le plus
+    « redondant ». Un capteur critique (forte contribution à I) voit sa
+    BCR_{-i} exploser : il est classé en dernier.
+    """
+    M = H.shape[0]
+    bcr = cramer_rao_bound(H, h_r)
+    v_avec = valeur_critere(H, bcr, critere)
+    valeurs = np.array([valeur_critere(H, bcr_sans_capteur(H, h_r, i), critere) for i in range(M)])
+    ordre = np.argsort(valeurs, kind="stable")  # croissant : le plus petit d'abord
+    return ClassementCapteurs(
+        critere=critere,
+        capteurs=ordre,
+        valeurs_sans=valeurs[ordre],
+        valeur_avec=v_avec,
+        i_star=int(ordre[0]),
+    )
+
+
+def retrait_glouton(
+    H: np.ndarray, h_r: np.ndarray, k: int, critere: str = "h_r"
+) -> tuple[np.ndarray, np.ndarray, list[int]]:
+    """Retrait glouton de `k` capteurs : on retire le meilleur candidat, on
+    recalcule le classement sur les capteurs restants, et ainsi de suite.
+
+    Exige M - k >= P (sinon I_{-i} n'est plus définie positive). Retourne
+    (H_reste, h_r_reste, retires) où `retires` contient les indices des
+    capteurs retirés **dans la matrice d'origine**, dans l'ordre du retrait.
+    """
+    M, P = H.shape
+    if not 0 <= k <= M - P:
+        raise ValueError(f"k={k} invalide : il faut M - k >= P, donc k <= {M - P} (M={M}, P={P})")
+    restants = list(range(M))
+    retires: list[int] = []
+    for _ in range(k):
+        H_c = H[restants]
+        h_c = h_r[restants]
+        i_local = classement_capteurs(H_c, h_c, critere=critere).i_star
+        retires.append(restants[i_local])
+        del restants[i_local]
+    return H[restants], h_r[restants], retires
