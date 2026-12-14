@@ -91,7 +91,26 @@ référence pour valider le classement par BCR.
 - **PCA des mesures** : le rang effectif des mesures dit combien de
   directions indépendantes les capteurs couvrent réellement.
 
-## 6. Récapitulatif des choix implémentés
+## 6. Variance empirique de l'estimateur le long du retrait glouton
+
+Sur le graphe BCR vs nombre de capteurs (`--courbe-glouton` + `var_mc = K`), on
+superpose la **variance empirique** de chaque estimateur le long du seul chemin
+glouton : à chaque étape (m capteurs restants, sous-ensemble S), avec
+`alpha_reel` fixé à `1/P` et `h_r = H alpha_reel`, on tire `K` réalisations du
+bruit `x ~ Exp(h_r[S])` et on estime `alpha_hat` :
+
+```
+Var_tot(m) = E ||alpha_hat - E[alpha_hat]||^2 = somme_p Var(alpha_hat_p)
+biais(m)   = ||E[alpha_hat] - alpha_reel||
+```
+
+C'est la variance **propre de l'estimateur** (alpha_reel fixé), directement
+comparable à la BCR : en théorie `Var >= trace(BCR)` (éq. (14)), et les deux
+courbes doivent donc avoir la même allure — décroissance avec m, explosion
+quand `m -> P` (H_S devient mal conditionnée). Coût maîtrisé : un seul
+parcours glouton, `(M-P+1) x K x nb_methodes` estimations.
+
+## 7. Récapitulatif des choix implémentés
 
 | Méthode | Code | Coût | Garantie / usage |
 | --- | --- | --- | --- |

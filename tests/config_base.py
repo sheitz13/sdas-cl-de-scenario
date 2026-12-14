@@ -22,7 +22,9 @@ courbe_bcr = false
 courbe_glouton = false
 comparer = 0
 oracle = 0
-methodes = ["lstsq", "lstsq_simplexe", "emv_newton", "mcnl", "map"]
+stats = 0
+var_mc = 0
+methodes = ["lstsq", "emv_newton"]
 
 [affichage]
 png = ""

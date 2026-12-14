@@ -107,7 +107,7 @@ def projection_simplexe(v: np.ndarray) -> np.ndarray:
 
 
 def maximum_vraisemblance_newton(
-    H: np.ndarray, x: np.ndarray, max_iter: int = 100, tol: float = 1e-10
+    H: np.ndarray, x: np.ndarray, max_iter: int = 500, tol: float = 1e-10
 ) -> np.ndarray:
     """EMV par Newton-Raphson initialisé par MCO projeté sur le simplexe (éq. (6)-(9) du PDF).
 
@@ -115,11 +115,25 @@ def maximum_vraisemblance_newton(
     Itération (éq. (9)) : alpha <- P_{Delta_P}( alpha - Hess^-1 grad ),
     avec grad = H^T ((x - Hα) / (Hα)^⊙2) (éq. (7)) et
     Hess = H^T diag((Hα - 2x) / (Hα)^⊙3) H (éq. (8)).
+
+    Robustesse : la log-vraisemblance n'est PAS globalement concave (le PDF le
+    dit), donc le pas de Newton pur peut monter au lieu de descendre. On ajoute
+    une **line search** (pas t divisé par 2 jusqu'à ce que -l diminue) : le pas
+    projeté n'est accepté que s'il améliore la vraisemblance. Émet un warning
+    si `max_iter` est atteint sans converger.
     """
+    import warnings
+
     alpha = projection_simplexe(least_squares(H, x))
     # composantes strictement positives pour éviter les divisions par zéro
     alpha = np.clip(alpha, 1e-12, None)
     alpha /= alpha.sum()
+
+    def neg_log_vrais(a: np.ndarray) -> float:
+        mu = np.clip(H @ a, 1e-12, None)
+        return float(np.sum(np.log(mu) + x / mu))  # = -l(alpha)
+
+    f = neg_log_vrais(alpha)
     for _ in range(max_iter):
         mu = np.clip(H @ alpha, 1e-12, None)
         grad = H.T @ ((x - mu) / mu**2)  # éq. (7)
@@ -128,10 +142,25 @@ def maximum_vraisemblance_newton(
             step = np.linalg.solve(hess, grad)
         except np.linalg.LinAlgError:
             step = np.linalg.lstsq(hess, grad, rcond=None)[0]
-        alpha_new = projection_simplexe(alpha - step)  # éq. (9)
+        # line search : on n'accepte le pas projeté que s'il diminue -l
+        t = 1.0
+        alpha_new, f_new = alpha, f
+        for _ in range(30):
+            cand = projection_simplexe(alpha - t * step)  # éq. (9)
+            cand = np.clip(cand, 1e-12, None)
+            cand /= cand.sum()
+            f_cand = neg_log_vrais(cand)
+            if f_cand <= f + 1e-12:
+                alpha_new, f_new = cand, f_cand
+                break
+            t *= 0.5
         if np.linalg.norm(alpha_new - alpha, ord=np.inf) < tol:
             return alpha_new
-        alpha = alpha_new
+        if f_new >= f - 1e-10 * max(1.0, abs(f)):
+            # stagnation : -l n'améliore quasiment plus -> point stationnaire
+            return alpha_new
+        alpha, f = alpha_new, f_new
+    warnings.warn(f"EMV Newton : pas de convergence en {max_iter} itérations")
     return alpha
 
 
@@ -209,6 +238,21 @@ _METHODS: dict[str, Estimator] = {
 def methodes_disponibles() -> list[str]:
     """Liste des noms de méthodes d'estimation enregistrées."""
     return sorted(_METHODS)
+
+
+NOMS_AFFICHAGE: dict[str, str] = {
+    "lstsq": "MCO (moindres carrés)",
+    "lstsq_simplexe": "MC sous contrainte simplexe",
+    "emv_newton": "EMV Newton-Raphson (init. MCO)",
+    "mcnl": "MCNL (régression log)",
+    "map": "MAP (a priori Dirichlet)",
+}
+"""Noms lisibles des estimateurs pour les légendes de graphes et tableaux."""
+
+
+def nom_affichage(methode: str) -> str:
+    """Nom affiché d'une méthode (ex. dans les légendes) : 'lstsq' -> 'MCO (moindres carrés)'."""
+    return NOMS_AFFICHAGE.get(methode, methode)
 
 
 def estimate(

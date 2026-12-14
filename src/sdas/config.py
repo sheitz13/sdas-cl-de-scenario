@@ -23,6 +23,8 @@ _SECTIONS_CONFIG: dict[str, set[str]] = {
         "courbe_glouton",
         "comparer",
         "oracle",
+        "stats",
+        "var_mc",
         "methodes",
     },
     "affichage": {"png", "fenetre"},

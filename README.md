@@ -47,7 +47,8 @@ methode = "emv_newton"
 [experiences]
 courbe_glouton = true
 comparer = 200
-methodes = ["lstsq_simplexe", "emv_newton", "mcnl", "map"]
+methodes = ["lstsq", "emv_newton"]   # estimateurs comparés (MCO + EMV Newton)
+stats = 200          # E[alpha_hat], Var(alpha_hat) de MCO et EMV Newton vs BCR
 
 [affichage]
 fenetre = true        # ou png = "ma_figure.png"
@@ -78,7 +79,7 @@ estimations).
 L'option `--courbe-bcr` explore **toutes les possibilités** : pour chaque nombre
 de capteurs restants `m` (de `M` à `P`), elle évalue le critère pour tous les
 sous-ensembles de `m` capteurs et trace la courbe du **minimum** atteignable,
-avec le chemin du retrait glouton superposé en pointillé. Échelle log sur l'axe
+avec le chemin du retrait glouton superposé en pointillé. Échelle linéaire sur l'axe
 des ordonnées. Coût exponentiel (somme des C(M, m) évaluations) : à réserver aux
 `M` modestes (ex. `M <= 16`).
 
@@ -105,6 +106,15 @@ uv run sdas --P 10 --M 100 --courbe-glouton            # PNG dans schemas/
 uv run sdas --P 10 --M 100 --courbe-glouton --fenetre   # fenêtre interactive
 ```
 
+Avec `var_mc = K > 0` dans `[experiences]` (défaut 30, ou `--var-mc K`), le
+même graphe superpose aussi la **variance empirique ± son erreur standard**
+(`se = écart-type des variances individuelles / sqrt(K)`) des estimateurs (MCO
+et EMV Newton) en fonction du nombre de capteurs restants — calculée uniquement
+le long du chemin de retrait glouton (coût `(M-P+1) × K × 2` estimations), avec
+`alpha_reel` fixé à `1/P` et `K` tirages de bruit par étape. La variance se lit
+sur l'axe de droite (pointillés, avec barres d'erreur) : elle suit la BCR et
+explose près de `m = P`.
+
 Les graphiques vont par défaut dans `schemas/bcr_vs_capteurs.png` (courbes BCR)
 et `schemas/comparaison_methodes.png` (comparaison des estimateurs) ; si
 plusieurs graphiques sont produits avec `--png out.png`, ils sont suffixés :
@@ -130,16 +140,42 @@ uv run sdas --P 10 --M 100 --methode mcnl
 uv run sdas --P 4 --M 12 --beta 0.3 --methode map --gamma 5   # H mal conditionnée
 ```
 
-**Comparer plusieurs méthodes** (`--comparer N`, Monte-Carlo de N simulations,
-défaut 200) : tableau + graphique en barres de l'EQM empirique
-`||alpha_estime - alpha_reel||²` par méthode, confrontée à `trace(BCR)`
-(éq. (14)) et `trace(BCR contrainte)` (éq. (16)) :
+À chaque run, la sortie affiche **les deux estimateurs du TP** (MCO et EMV
+Newton) avec `alpha_estime`, `|erreur|` et EQM de chacun, puis **deux BCR côte à
+côte** : la BCR au vrai alpha (`h_r = H @ alpha_reel`) et la **BCR indépendante
+de alpha**, évaluée au point `alpha = (1/P, ..., 1/P)` donc `h_r0 = H @ (1/P)`
+(= moyenne des colonnes de H) — c'est la BCR de référence utilisée par `--stats`
+pour comparer les performances des estimateurs. Pour chacune :
+`écart-type minimal de alpha_p = sqrt(diag BCR)` (éq. (14)) et `trace(BCR)` /
+`trace(BCR contrainte)` (bornes sur l'EQM, éq. (14)/(16) — explications dans
+[`theorie_estimation.md`](theorie_estimation.md)). Les vecteurs
+longs (`h_r`, `x` à M=100) sont tronqués, les matrices P×P ne s'affichent que si
+P ≤ 6.
+
+**Comparer les deux estimateurs du TP** (`--comparer N`, Monte-Carlo de N
+simulations, défaut 200) : **MCO (moindres carrés)** et **EMV Newton-Raphson
+(init. MCO)** — tableau avec **biais** (`||E[alpha_estime − alpha_reel]||`),
+**variance** de l'erreur et EQM (= Var + biais²), confrontés à `trace(BCR)`
+(éq. (14)) et `trace(BCR contrainte)` (éq. (16)). Le graphe a deux panneaux,
+avec **barres d'erreur = erreur standard Monte-Carlo** (`se = écart-type/sqrt(N)`)
+sur chacun : **biais** par estimateur (0 = sans biais → on peut se référer à la
+BCR) et **variance empirique vs BCR** :
 
 ```bash
-uv run sdas --P 10 --M 100 --comparer 200                          # toutes les méthodes
-uv run sdas --P 10 --M 100 --comparer 200 --methodes emv_newton,mcnl,map
-uv run sdas --P 4 --M 12 --comparer 50 --png comp.png              # PNG personnalisé
+uv run sdas --P 10 --M 100 --comparer 200                          # MCO + EMV Newton
+uv run sdas --P 10 --M 100 --comparer 200 --methodes lstsq,emv_newton,mcnl
+uv run sdas --P 10 --M 100 --comparer 50 --png comp.png              # PNG personnalisé
 uv run sdas --P 4 --M 12 --comparer 50 --fenetre                   # fenêtre interactive
+```
+
+**Espérance et variance des estimateurs vs BCR** (`--stats N`, défaut 200,
+théorie dans [`theorie_estimation.md`](theorie_estimation.md)) : `alpha_reel`
+fixé à `1/P`, seuls `H` et `x` varient ; tableau `E[alpha_hat] | Var(alpha_hat) |
+E[BCR_pp]` par composante (éq. (14) : `Var >= BCR_pp`) pour **MCO** et **EMV
+Newton-Raphson**, + graphique en barres `Var empirique` vs ligne `E[BCR_pp]` :
+
+```bash
+uv run sdas --stats 200        # MCO + EMV Newton, 200 simulations (alpha_reel fixé)
 ```
 
 ## Paramètres de la simulation
@@ -181,6 +217,7 @@ sdas-cl-de-scenario/
 ├── probleme.md          # spécification du problème
 ├── theorie_retrait_capteurs.md   # théorie du retrait par la BCR (définition)
 ├── theorie_criteres_selection.md # théorie des critères de sélection (A/I/D/E, glouton, oracle)
+├── theorie_estimation.md         # théorie des estimateurs (MCO, EMV Newton) et comparaison E/Var vs BCR
 ├── uv.md                # commandes uv utiles
 ├── pyproject.toml       # métadonnées, dépendances, config ruff/pytest
 ├── src/sdas/            # code source (layout src)

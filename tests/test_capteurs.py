@@ -212,6 +212,30 @@ def test_emv_newton_sans_bruit_retrouve_alpha_et_respecte_simplexe():
     assert np.isclose(a_bruit.sum(), 1.0)
 
 
+def test_emv_newton_line_search_ne_degrade_pas_la_vraisemblance():
+    data = _data(P=3, M=8)
+    a0 = projection_simplexe(estimate(data.H, data.x, method="lstsq"))
+    a1 = maximum_vraisemblance_newton(data.H, data.x)
+
+    def nlv(a):  # -l(alpha), éq. (6)
+        mu = np.clip(data.H @ a, 1e-12, None)
+        return float(np.sum(np.log(mu) + data.x / mu))
+
+    assert nlv(a1) <= nlv(a0) + 1e-9  # la line search garantit la descente
+    assert np.all(a1 >= 0) and np.isclose(a1.sum(), 1.0)
+
+
+def test_emv_newton_converge_sur_donnees_bruitees():
+    import warnings
+
+    for seed in range(5):
+        data = _data(P=3, M=8, seed=seed)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            maximum_vraisemblance_newton(data.H, data.x)
+        assert not any("pas de convergence" in str(x.message) for x in w), f"seed={seed}"
+
+
 def test_valeur_critere_det_et_lambda_max():
     data = _data()
     bcr = cramer_rao_bound(data.H, data.h_r)

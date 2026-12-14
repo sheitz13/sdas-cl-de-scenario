@@ -27,13 +27,16 @@ from sdas.capteurs import (
     retrait_glouton,
 )
 from sdas.config import CLES_REQUISES, CONFIG_DEFAUT, SimulationConfig, charger_config
-from sdas.estimation import estimate
+from sdas.estimation import estimate, nom_affichage
 from sdas.experiments import (
     METHODES_COMPARAISON,
     ComparaisonMethodes,
+    StatsMonteCarlo,
     comparer_methodes,
+    courbe_bcr_et_variance_glouton,
     monte_carlo_crlb,
     monte_carlo_oracle_capteurs,
+    monte_carlo_stats,
 )
 from sdas.model import cramer_rao_bound, cramer_rao_bound_contraint, fisher_information
 from sdas.simulation import simulate
@@ -161,11 +164,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "du retrait, intègre le bruit) ; coût N x M estimations (défaut: 0 = off)",
     )
     parser.add_argument(
+        "--stats",
+        type=int,
+        nargs="?",
+        const=200,
+        default=argparse.SUPPRESS,
+        metavar="N",
+        help="statistiques Monte-Carlo des estimateurs MCO et EMV Newton (alpha_reel "
+        "fixé = 1/P, seuls H et x varient) : E[alpha_hat], Var(alpha_hat) par composante, "
+        "comparées à E[BCR] (éq. (14) : Var >= BCR_pp) ; tableau + barres Var vs BCR "
+        "(défaut si flag seul : 200 simulations)",
+    )
+    parser.add_argument(
+        "--var-mc",
+        type=int,
+        default=argparse.SUPPRESS,
+        metavar="K",
+        help="avec --courbe-glouton : ajoute sur le meme graphe la variance empirique "
+        "des estimateurs (MCO, EMV Newton) en fonction du nb de capteurs restants, "
+        "calculee le long du seul chemin glouton avec K tirages de bruit par etape "
+        "(cout (M-P+1) x K x 2 estimations) ; defaut dans config.toml",
+    )
+    parser.add_argument(
         "--methodes",
         type=str,
         default=argparse.SUPPRESS,
         metavar="LISTE",
-        help="méthodes à comparer avec --comparer, séparées par des virgules (défaut: toutes)",
+        help="méthodes à comparer avec --comparer, séparées par des virgules "
+        "(défaut: lstsq,emv_newton = MCO + EMV Newton)",
     )
     parser.add_argument(
         "--png",
@@ -244,7 +270,7 @@ def _afficher_courbes(
     fenetre: bool,
     titre: str,
 ):
-    """Trace les courbes (m, valeur) sur une nouvelle figure (échelle log sur y).
+    """Trace les courbes (m, valeur) sur une nouvelle figure (échelle linéaire sur y).
 
     `courbes` : liste de (ms, vs, label, kwargs pour ax.plot), ms croissant.
     Retourne la figure (matplotlib) : c'est l'appelant qui décide de la
@@ -268,11 +294,11 @@ def _afficher_courbes(
             ha="center",
             fontsize=8,
         )
-    ax.set_yscale("log")  # le critère explose près de m = P : échelle log lisible
+    ax.set_yscale("linear")
     ax.set_xlabel("nombre de capteurs restants")
-    ax.set_ylabel(f"critère ({critere}), échelle log")
+    ax.set_ylabel(f"critère ({critere})")
     ax.set_title(titre)
-    ax.grid(True, alpha=0.3, which="both")
+    ax.grid(True, alpha=0.3, which="major")
     ax.legend()
     fig.tight_layout()
     return fig
@@ -311,15 +337,21 @@ def tracer_courbe_bcr(H: np.ndarray, h_r: np.ndarray, critere: str, fenetre: boo
 
 
 def tracer_courbe_glouton(H: np.ndarray, h_r: np.ndarray, critere: str, fenetre: bool = False):
-    """Trace la courbe du critère le long du retrait glouton (de M à P).
-
-    À chaque étape, le capteur retiré est le i* du classement sur les
-    capteurs restants ; le critère est celui de la BCR recalculée par la
-    définition. Coût ~M^2/2 calculs de BCR : utilisable pour tout M.
-    Retourne la figure.
-    """
+    """Trace la courbe du critère BCR le long du retrait glouton (de M à P)."""
     points = courbe_bcr_gloutonne(H, h_r, critere=critere)
+    return _tracer_courbe_glouton_points(points, critere, fenetre=fenetre)
 
+
+def _tracer_courbe_glouton_points(
+    points: list[tuple[int, float]],
+    critere: str,
+    fenetre: bool = False,
+    stats_points: list[tuple[int, dict[str, dict[str, float]]]] | None = None,
+    note: str = "",
+):
+    """Trace la courbe BCR glouton, plus éventuellement la variance empirique
+    des estimateurs ± son erreur standard (axe y droit, pointillés) si
+    `stats_points` est fourni : (m, {méthode: {"var", "se_var", "biais"}})."""
     print(f"\nCourbe BCR le long du retrait glouton (critère = {critere}) :")
     print("  capteurs restants | critère")
     for m, v in points:
@@ -327,59 +359,200 @@ def tracer_courbe_glouton(H: np.ndarray, h_r: np.ndarray, critere: str, fenetre:
 
     ms = [m for m, _ in points][::-1]  # croissant pour la lisibilité (P -> M)
     vs = [v for _, v in points][::-1]
-    return _afficher_courbes(
-        [(ms, vs, "retrait glouton", {"color": "tab:orange"})],
+    fig = _afficher_courbes(
+        [(ms, vs, "critère BCR (retrait glouton)", {"color": "tab:orange"})],
         critere,
         fenetre,
-        "BCR en fonction du nombre de capteurs\n(retrait glouton)",
+        f"BCR en fonction du nombre de capteurs\n(retrait glouton){note}",
     )
+
+    if stats_points:
+        ax = fig.axes[0]
+        ax2 = ax.twinx()  # axe droit pour les variances (ordres de grandeur differents)
+        couleurs = ["tab:purple", "tab:brown", "tab:pink", "tab:gray", "tab:olive"]
+        for j, m in enumerate(stats_points[0][1]):
+            mv = [p[0] for p in stats_points][::-1]
+            vv = [p[1][m]["var"] for p in stats_points][::-1]
+            ee = [p[1][m]["se_var"] for p in stats_points][::-1]
+            ax2.errorbar(
+                mv,
+                vv,
+                yerr=ee,
+                marker="^",
+                linestyle=":",
+                capsize=3,
+                color=couleurs[j % len(couleurs)],
+                label=f"Var ± se — {nom_affichage(m)} (axe droit)",
+            )
+        ax2.set_ylabel("variance empirique de l'estimateur ± se (axe droit)")
+        h1, l1 = ax.get_legend_handles_labels()
+        h2, l2 = ax2.get_legend_handles_labels()
+        ax.legend(h1 + h2, l1 + l2, fontsize=8)
+        fig.tight_layout()  # refait apres le twinx pour ne pas couper l'axe droit
+    return fig
 
 
 def tracer_barres_comparaison(comp: ComparaisonMethodes, fenetre: bool = False):
-    """Graphique en barres : EQM empirique par méthode vs bornes de Cramér-Rao.
+    """Deux panneaux par estimateur : biais, puis variance empirique vs BCR.
 
-    Barres = EQM moyenne ||alpha_estime - alpha_reel||^2 sur le Monte-Carlo
-    (± écart-type) ; lignes horizontales = trace(BCR) (éq. (14)) et
-    trace(BCR contrainte simplexe) (éq. (16)). Échelle log sur y.
-    Retourne la figure.
+    Panneau gauche : ||biais|| = ||E[alpha_estime - alpha_reel]|| par estimateur,
+    ± erreur standard Monte-Carlo se = sqrt(Var(err)/N). Biais nul ->
+    estimateur sans biais -> on peut se référer à la BCR (éq. (13)-(14)).
+    Panneau droit : variance totale de l'erreur ± se = std(EQM)/sqrt(N),
+    comparée aux lignes trace(BCR) (éq. (14)) et trace(BCR contrainte) (éq. (16)).
+    Échelle linéaire. Retourne la figure.
     """
     _choisir_backend(fenetre)
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(9, 5))
     x = np.arange(len(comp.methodes))
-    ax.bar(
+    noms = [nom_affichage(m) for m in comp.methodes]
+    var_tot = np.array([float(np.sum(comp.variance_err[m])) for m in comp.methodes])
+    biais_norm = np.array([float(np.linalg.norm(comp.biais[m])) for m in comp.methodes])
+    # erreurs standard Monte-Carlo : se(biais_hat) = sqrt(Var(err)/N), se(var) = std(EQM)/sqrt(N)
+    se_biais = np.sqrt(var_tot / comp.n_simulations)
+    se_var = comp.eqm_std / np.sqrt(comp.n_simulations)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+
+    # panneau 1 : biais de l'estimateur (0 = sans biais -> BCR pertinente), ± se
+    ax1.bar(
         x,
-        comp.eqm_moyen,
-        yerr=comp.eqm_std,
+        biais_norm,
+        yerr=se_biais,
+        capsize=4,
+        color="tab:orange",
+        alpha=0.85,
+        label="||biais|| ± se (se = sqrt(Var(err)/N))",
+    )
+    ax1.axhline(0.0, color="black", linewidth=1)
+    ax1.set_xticks(x, noms, rotation=20, ha="right")
+    ax1.set_ylabel("||biais|| de l'estimateur")
+    ax1.set_title("Biais (0 = sans biais -> BCR pertinente, éq. (13)-(14))")
+    ax1.grid(True, alpha=0.3, which="major", axis="y")
+    ax1.legend(fontsize=8)
+
+    # panneau 2 : variance seule vs BCR (comparaison directe, éq. (14)), ± se
+    ax2.bar(
+        x,
+        var_tot,
+        yerr=se_var,
         capsize=4,
         color="tab:blue",
-        alpha=0.8,
-        label="EQM empirique (Monte-Carlo)",
+        alpha=0.85,
+        label="Var empirique ± se (se = std(EQM)/sqrt(N))",
     )
-    ax.axhline(
+    ax2.axhline(
         comp.trace_bcr,
         color="tab:red",
         linestyle="--",
         label=f"trace(BCR), éq. (14) = {comp.trace_bcr:.4g}",
     )
-    ax.axhline(
+    ax2.axhline(
         comp.trace_bcr_cont,
         color="tab:green",
         linestyle=":",
         label=f"trace(BCR contrainte), éq. (16) = {comp.trace_bcr_cont:.4g}",
     )
-    ax.set_xticks(x, comp.methodes, rotation=20, ha="right")
-    ax.set_yscale("log")
-    ax.set_ylabel("EQM ||alpha_estime - alpha_reel||², échelle log")
-    ax.set_title(
+    ax2.set_xticks(x, noms, rotation=20, ha="right")
+    ax2.set_ylabel("variance totale de l'erreur")
+    ax2.set_title("Variance empirique vs BCR")
+    ax2.grid(True, alpha=0.3, which="major", axis="y")
+    ax2.legend(fontsize=8)
+
+    fig.suptitle(
         f"Comparaison des estimateurs — {comp.n_simulations} simulations "
         f"(P={comp.P}, M={comp.M}, gamma={comp.gamma})"
     )
-    ax.grid(True, alpha=0.3, which="both", axis="y")
-    ax.legend()
     fig.tight_layout()
     return fig
+
+
+def tracer_stats_estimateurs(stats: StatsMonteCarlo, fenetre: bool = False):
+    """Barres de la variance empirique de chaque estimateur, par composante alpha_p,
+    comparées à E[BCR_pp] (ligne rouge, éq. (14) : Var(alpha_hat_p) >= [BCR]_pp).
+
+    alpha_reel est fixé : la variance mesurée est celle de l'estimateur.
+    Échelle linéaire sur y. Retourne la figure.
+    """
+    _choisir_backend(fenetre)
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    x = np.arange(stats.P)
+    largeur = 0.8 / len(stats.methodes)
+    couleurs = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]
+    for j, m in enumerate(stats.methodes):
+        ax.bar(
+            x - 0.4 + (j + 0.5) * largeur,
+            stats.variance[m],
+            width=largeur,
+            color=couleurs[j % len(couleurs)],
+            label=f"Var empirique — {nom_affichage(m)}",
+        )
+    bcr_diag = np.diag(stats.bcr_moyenne)
+    ax.step(
+        x,
+        bcr_diag,
+        where="mid",
+        color="black",
+        linewidth=2,
+        label="E[BCR_pp], borne éq. (14)",
+    )
+    ax.set_xticks(x, [f"alpha_{p + 1}" for p in range(stats.P)])
+    ax.set_yscale("linear")
+    ax.set_xlabel("composante de alpha")
+    ax.set_ylabel("variance")
+    ax.set_title(
+        f"Var empirique vs BCR — {stats.n_simulations} sims "
+        f"(P={stats.P}, M={stats.M}, alpha_reel fixé = 1/P)"
+    )
+    ax.grid(True, alpha=0.3, which="major", axis="y")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    return fig
+
+
+def _fmt_vecteur(v: np.ndarray, max_aff: int = 8, precision: int = 4) -> str:
+    """Vecteur en une ligne, tronqué avec '...' s'il a plus de `max_aff` valeurs."""
+    v = np.asarray(v)
+    if v.size <= max_aff:
+        return np.array2string(v, precision=precision)
+    tete = np.array2string(v[:max_aff], precision=precision)
+    return f"{tete[:-1]} ...]  ({v.size} valeurs)"
+
+
+def _afficher_bcr(
+    H: np.ndarray,
+    h_r: np.ndarray,
+    titre: str,
+    crlb: np.ndarray | None = None,
+    afficher_matrice: bool = True,
+) -> None:
+    """Affiche une BCR pour un `h_r` donné : matrice (si P <= 6), sd diag, traces.
+
+    `uv run sdas` affiche deux BCR côte à côte : celle au vrai alpha
+    (h_r = H @ alpha_reel) et celle indépendante de alpha, évaluée au point
+    alpha = (1/P, ..., 1/P) — la BCR de référence de --stats pour comparer
+    les estimateurs (éq. (13)-(16) du PDF).
+    """
+    if crlb is None:
+        crlb = cramer_rao_bound(H, h_r)
+    crlb_cont = cramer_rao_bound_contraint(H, h_r)
+    print(f"\n--- {titre} ---")
+    if afficher_matrice and H.shape[1] <= 6:
+        print("CRLB = I^-1 =")
+        print(np.array2string(crlb, precision=4))
+    print(
+        "écart-type minimal de alpha_p (sqrt diag BCR, éq. (14)) = "
+        f"{_fmt_vecteur(np.sqrt(np.diag(crlb)), max_aff=12)}"
+    )
+    print("  -> borne Cramér-Rao par composante : Var(alpha_hat_p) >= [BCR]_pp")
+    print(
+        f"trace(BCR) = {np.trace(crlb):.6f}  |  "
+        f"trace(BCR contrainte simplexe, eq. (15)) = {np.trace(crlb_cont):.6f}"
+    )
+    print("  -> bornes sur l'EQM totale : eq. (14) sans contrainte, eq. (16) avec sum alpha = 1")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -395,7 +568,6 @@ def main(argv: list[str] | None = None) -> int:
     data = simulate(config)
 
     a_reel = data.alpha_reel
-    a_estime = estimate(data.H, data.x, method=args.methode, gamma=args.gamma)
     fisher = fisher_information(data.H, data.h_r)
     crlb = cramer_rao_bound(data.H, data.h_r)
 
@@ -405,22 +577,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.config:
         print(f"(fichier de config : {args.config})")
-    print(f"h_r          = {np.array2string(data.h_r, precision=3)}")
-    print(f"x            = {np.array2string(data.x, precision=3)}")
-    print(f"alpha_reel   = {np.array2string(a_reel, precision=4)} (somme = {a_reel.sum():.6f})")
-    print(
-        f"alpha_estime = {np.array2string(a_estime, precision=4)} "
-        f"(methode {args.methode}, somme = {a_estime.sum():.6f}, min = {a_estime.min():.2e})"
-    )
-    print(f"|erreur|     = {np.array2string(np.abs(a_estime - a_reel), precision=4)}")
-    print("I(alpha) (Fisher) =")
-    print(np.array2string(fisher, precision=4))
-    print("CRLB = I(alpha)^-1 =")
-    print(np.array2string(crlb, precision=4))
-    sd_crlb = np.sqrt(np.diag(crlb))
-    print(f"sd theorique (sqrt diag CRLB) = {np.array2string(sd_crlb, precision=4)}")
-    crlb_cont = cramer_rao_bound_contraint(data.H, data.h_r)
-    print(f"trace(BCR contrainte simplexe, eq. (15)) = {np.trace(crlb_cont):.6f}")
+    print(f"h_r        = {_fmt_vecteur(data.h_r)}")
+    print(f"x          = {_fmt_vecteur(data.x)}")
+    print(f"alpha_reel = {_fmt_vecteur(a_reel, max_aff=12)} (somme = {a_reel.sum():.6f})")
+
+    print("\nEstimation de alpha (2 estimateurs du TP) :")
+    for m in ("lstsq", "emv_newton"):
+        a = estimate(data.H, data.x, method=m, gamma=args.gamma)
+        err = np.abs(a - a_reel)
+        print(f"  {nom_affichage(m)} :")
+        print(f"    alpha_estime = {_fmt_vecteur(a, max_aff=12)} (somme = {a.sum():.6f})")
+        print(f"    |erreur|     = {_fmt_vecteur(err, max_aff=12)}  EQM = {float(err @ err):.6f}")
+
+    if config.P <= 6:
+        print("\nI(alpha) (Fisher) =")
+        print(np.array2string(fisher, precision=4))
+    # Deux BCR côte à côte : au vrai alpha (h_r = H @ alpha_reel) et
+    # indépendante de alpha, évaluée en alpha = (1/P, ..., 1/P) : c'est la
+    # BCR de référence de --stats pour comparer les performances estimateurs.
+    h_r0 = data.H @ np.full(config.P, 1.0 / config.P)
+    _afficher_bcr(data.H, data.h_r, "BCR avec alpha_reel (h_r = H @ alpha_reel)", crlb=crlb)
+    _afficher_bcr(data.H, h_r0, "BCR avec alpha = 1/P (indépendante de alpha_reel)")
+    print("\n  -> la BCR 'alpha = 1/P' est la référence de --stats (alpha fixé = 1/P)")
 
     if args.capteurs:
         cl = classement_capteurs(data.H, data.h_r, critere=args.critere)
@@ -466,12 +644,14 @@ def main(argv: list[str] | None = None) -> int:
     PNG_DEFAUT = {
         "courbe": "schemas/bcr_vs_capteurs.png",
         "comparer": "schemas/comparaison_methodes.png",
+        "stats": "schemas/stats_estimateurs.png",
     }
     figures_actives = [
         n
         for n, on in (
             ("courbe", args.courbe_bcr or args.courbe_glouton),
             ("comparer", args.comparer > 0),
+            ("stats", args.stats > 0),
         )
         if on
     ]
@@ -502,12 +682,23 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.courbe_glouton:
-        figures.append(
-            (
-                tracer_courbe_glouton(data.H, data.h_r, critere=args.critere, fenetre=args.fenetre),
-                "courbe",
+        if args.var_mc > 0:
+            # un seul parcours glouton produit BCR + variance + biais empiriques
+            pts_bcr, pts_stats, _alpha_fixe = courbe_bcr_et_variance_glouton(
+                data.H, critere=args.critere, n_bruits=args.var_mc
             )
-        )
+            fig = _tracer_courbe_glouton_points(
+                pts_bcr,
+                args.critere,
+                fenetre=args.fenetre,
+                stats_points=pts_stats,
+                note=f"\n(+ variance ± se, alpha fixé = 1/P, {args.var_mc} tirages/étape)",
+            )
+        else:
+            fig = tracer_courbe_glouton(
+                data.H, data.h_r, critere=args.critere, fenetre=args.fenetre
+            )
+        figures.append((fig, "courbe"))
 
     if args.comparer > 0:
         if args.methodes is None:
@@ -521,12 +712,38 @@ def main(argv: list[str] | None = None) -> int:
             f"\nComparaison des estimateurs sur {comp.n_simulations} simulations "
             f"(P={comp.P}, M={comp.M}, gamma={comp.gamma}) :"
         )
-        print("  méthode         | EQM empirique (± écart-type) | EQM / trace(BCR contrainte)")
+        print("  estimateur | ||biais|| | Var totale | EQM=Var+biais² (±std) | EQM/trace(BCR cont)")
         for m, e, s in zip(comp.methodes, comp.eqm_moyen, comp.eqm_std, strict=True):
-            print(f"  {m:15s} | {e:.6f} ± {s:.6f}          | {e / comp.trace_bcr_cont:.2f}")
+            var_tot = float(np.sum(comp.variance_err[m]))
+            biais2 = float(np.sum(comp.biais[m] ** 2))
+            ratio = e / comp.trace_bcr_cont
+            print(
+                f"  {nom_affichage(m):15s} | {np.sqrt(biais2):.4f}   | {var_tot:.6f}  | "
+                f"{e:.6f} ± {s:.4f}    | {ratio:.2f}"
+            )
         print(f"  trace(BCR), éq. (14)            = {comp.trace_bcr:.6f}")
         print(f"  trace(BCR contrainte), éq. (16) = {comp.trace_bcr_cont:.6f}")
         figures.append((tracer_barres_comparaison(comp, fenetre=args.fenetre), "comparer"))
+
+    if args.stats > 0:
+        stats = monte_carlo_stats(
+            config, methodes=("lstsq", "emv_newton"), n_simulations=args.stats
+        )
+        bcr_diag = np.diag(stats.bcr_moyenne)
+        print(
+            f"\nStatistiques des estimateurs sur {stats.n_simulations} simulations "
+            f"(P={stats.P}, M={stats.M}, alpha_reel fixé = "
+            f"{np.array2string(stats.alpha_reel, precision=3)}) :"
+        )
+        print("  BCR de référence = BCR avec alpha = 1/P (indépendante des alphas réelles)")
+        print("  estimateur | composante | E[alpha_hat] | Var(alpha_hat) | E[BCR_pp] (éq. 14)")
+        for m in stats.methodes:
+            for p in range(stats.P):
+                esp, var, borne = stats.esperance[m][p], stats.variance[m][p], bcr_diag[p]
+                ligne = f"{nom_affichage(m):18s} | a{p + 1} | {esp:.3f} | {var:.6f} | {borne:.6f}"
+                print(f"  {ligne}")
+            print(f"  {'':24s} | EQM totale | {stats.eqm[m]:.6f}")
+        figures.append((tracer_stats_estimateurs(stats, fenetre=args.fenetre), "stats"))
 
     if args.mc > 0:
         crlb_moy = monte_carlo_crlb(config, n_simulations=args.mc)

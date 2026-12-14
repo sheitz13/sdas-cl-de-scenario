@@ -17,15 +17,17 @@ methode = "lstsq_simplexe"  # lstsq | lstsq_simplexe | emv_newton | mcnl | map
 gamma = 2.0                 # a priori Dirichlet, uniquement pour methode = "map"
 
 [experiences]
-mc = 0                # moyenne la CRLB sur N simulations Monte-Carlo (0 = off)
-capteurs = false      # classement des capteurs à retirer (i* recommandé)
+mc = 200              # moyenne la CRLB sur N simulations Monte-Carlo (0 = off)
+capteurs = true       # classement des capteurs à retirer (i* recommandé)
 retirer = 0           # retrait glouton de K capteurs + BCR après retrait
 critere = "h_r"       # critère de retrait : h_r | trace | det | lambda_max
 courbe_bcr = false    # courbe BCR exhaustive, toutes possibilités (M <= 18)
 courbe_glouton = true # courbe BCR le long du retrait glouton (tout M, ex. M=100)
 comparer = 200        # compare les estimateurs sur N simulations Monte-Carlo
 oracle = 0            # classement oracle des capteurs (EQM empirique sans chacun), 0 = off
-methodes = ["lstsq", "lstsq_simplexe", "emv_newton", "mcnl", "map"]  # pour comparer
+stats = 1000           # stats Monte-Carlo de MCO et EMV Newton (E, Var vs BCR) -> 3e graphe
+var_mc = 30           # tirages de bruit par étape pour la variance le long du retrait glouton
+methodes = ["lstsq", "emv_newton"]  # estimateurs comparés par --comparer (MCO + EMV Newton)
 
 [affichage]
 png = ""              # chemin du PNG ("" = défaut schemas/*.png)

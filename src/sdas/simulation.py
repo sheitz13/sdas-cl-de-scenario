@@ -56,17 +56,28 @@ def sample_x(h_r: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return rng.exponential(scale=h_r)
 
 
-def simulate(config: SimulationConfig, rng: np.random.Generator | None = None) -> SimulationData:
+def simulate(
+    config: SimulationConfig,
+    rng: np.random.Generator | None = None,
+    alpha_reel: np.ndarray | None = None,
+) -> SimulationData:
     """Lance une simulation complète et retourne les données générées.
 
     Si `rng` est fourni, il est utilisé ; sinon un nouveau générateur est créé
     depuis l'entropie du système. Aucune graine n'étant fixée, chaque appel
     produit de nouveaux tirages.
+
+    `alpha_reel` : si fourni, il est utilisé tel quel (utile pour les
+    statistiques Monte-Carlo de l'estimateur, où alpha_reel est fixé et seuls
+    H et x varient) ; sinon il est tiré sur le simplexe (étape 2).
     """
     if rng is None:
         rng = np.random.default_rng()
     H = sample_H(config, rng)
-    alpha_reel = sample_alpha_reel(config, rng)
+    if alpha_reel is None:
+        alpha_reel = sample_alpha_reel(config, rng)
+    else:
+        alpha_reel = np.asarray(alpha_reel, dtype=float)
     # État réel : combinaison convexe des scénarios de référence (h_r dans [0, 1]).
     h_r = np.clip(H @ alpha_reel, _H_R_EPS, None)
     x = sample_x(h_r, rng)

@@ -1,10 +1,21 @@
 """Tests du fichier de configuration TOML (obligatoire) et de la priorité CLI > fichier."""
 
+from pathlib import Path
+
 import pytest
 from config_base import CONFIG_BASE
 
 from sdas.cli import main, parse_args
-from sdas.config import charger_config
+from sdas.config import CLES_REQUISES, charger_config
+
+
+def test_config_racine_valide_et_complete():
+    """Le config.toml fourni à la racine doit parser (pas de doublon TOML) et
+    contenir toutes les clés requises."""
+    racine = Path(__file__).resolve().parent.parent
+    cfg = charger_config(racine / "config.toml")  # TOMLDecodeError si doublon
+    manquantes = [c for c in CLES_REQUISES if c not in cfg]
+    assert not manquantes, f"clés manquantes dans config.toml racine : {manquantes}"
 
 
 def _ecrire_config(tmp_path, extra: str = "") -> None:
