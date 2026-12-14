@@ -20,7 +20,17 @@ import numpy as np
 
 from sdas.model import cramer_rao_bound, fisher_information, inverse_robuste
 
-CRITERES = ("trace", "h_r")
+CRITERES = ("trace", "h_r", "det", "lambda_max")
+"""Critères de précision d'une BCR, tous à MINIMISER pour choisir le capteur à
+retirer (le plus « redondant ») :
+
+- `trace`      : A-optimalité, trace(BCR) = EQM sur alpha (éq. (14) du PDF) ;
+- `h_r`        : I-optimalité, trace(H BCR H^T) = variance de prédiction de h_r ;
+- `det`        : D-optimalité, log det(BCR) (minimiser log det BCR = maximiser
+                 det I, volume de l'ellipsoïde de confiance) ;
+- `lambda_max` : E-optimalité, plus grande valeur propre de BCR (la minimiser =
+                 maximiser lambda_min(I), précision dans la pire direction).
+"""
 
 
 def contribution_fisher(H: np.ndarray, h_r: np.ndarray, i: int) -> np.ndarray:
@@ -45,16 +55,25 @@ def bcr_sans_capteur(H: np.ndarray, h_r: np.ndarray, i: int) -> np.ndarray:
 
 
 def valeur_critere(H: np.ndarray, bcr: np.ndarray, critere: str) -> float:
-    """Valeur scalaire du critère de précision associé à une BCR.
+    """Valeur scalaire du critère de précision associé à une BCR (à minimiser).
 
-    - `"trace"` : EQM sur alpha, trace(BCR) (éq. (14) du PDF) ;
-    - `"h_r"`   : variance de prédiction de la hauteur d'eau,
-      trace(H BCR H^T) = somme des Var_pred(h_r[j]).
+    - `"trace"`      : EQM sur alpha, trace(BCR) (éq. (14) du PDF) — A-optimalité ;
+    - `"h_r"`        : variance de prédiction de la hauteur d'eau,
+                       trace(H BCR H^T) = somme des Var_pred(h_r[j]) — I-optimalité ;
+    - `"det"`        : log det(BCR) — D-optimalité (minimiser = maximiser det I,
+                       i.e. minimiser le volume de l'ellipsoïde de confiance) ;
+    - `"lambda_max"` : plus grande valeur propre de BCR — E-optimalité
+                       (minimiser = maximiser lambda_min(I), pire direction).
     """
     if critere == "trace":
         return float(np.trace(bcr))
     if critere == "h_r":
         return float(np.trace(H @ bcr @ H.T))
+    if critere == "det":
+        signe, logdet = np.linalg.slogdet(bcr)
+        return float(signe * logdet) if signe > 0 else float("inf")
+    if critere == "lambda_max":
+        return float(np.linalg.eigvalsh(bcr)[-1])
     raise ValueError(f"critère inconnu : {critere!r} (attendu : {CRITERES})")
 
 
@@ -63,7 +82,7 @@ class ClassementCapteurs:
     """Résultat du classement des capteurs pour le retrait.
 
     Attributes:
-        critere: critère utilisé ("trace" ou "h_r").
+        critere: critère utilisé (voir CRITERES : "trace", "h_r", "det", "lambda_max").
         capteurs: indices des capteurs triés du plus sûr à retirer (critère
             minimal) au plus critique (critère maximal).
         valeurs_sans: valeur du critère après retrait de chaque capteur,

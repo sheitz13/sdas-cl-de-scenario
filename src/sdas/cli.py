@@ -7,6 +7,7 @@ Exemples :
     uv run sdas --P 3 --M 10 --retirer 3 --critere trace  # retrait glouton de 3 capteurs
     uv run sdas --P 10 --M 100 --courbe-glouton           # courbe BCR gloutonne (M -> P)
     uv run sdas --P 3 --M 10 --courbe-bcr                 # courbe BCR exhaustive (M petit)
+    uv run sdas --config mon_config.toml                  # tout configurer via un fichier TOML
 
 Aucune graine n'est fixée : chaque exécution produit de nouveaux tirages.
 """
@@ -25,9 +26,15 @@ from sdas.capteurs import (
     courbe_bcr_gloutonne,
     retrait_glouton,
 )
-from sdas.config import SimulationConfig
+from sdas.config import CLES_REQUISES, CONFIG_DEFAUT, SimulationConfig, charger_config
 from sdas.estimation import estimate
-from sdas.experiments import monte_carlo_crlb
+from sdas.experiments import (
+    METHODES_COMPARAISON,
+    ComparaisonMethodes,
+    comparer_methodes,
+    monte_carlo_crlb,
+    monte_carlo_oracle_capteurs,
+)
 from sdas.model import cramer_rao_bound, cramer_rao_bound_contraint, fisher_information
 from sdas.simulation import simulate
 
@@ -38,119 +45,212 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description=(
             "Simule des mesures de capteurs, estime les coefficients de mélange "
             "et calcule la borne de Cramér-Rao (cf. probleme.md). "
+            "Toutes les valeurs viennent du fichier de config "
+            f"({CONFIG_DEFAUT} chargé automatiquement, ou --config CHEMIN) ; "
+            "les options CLI ne font que surcharger le fichier. "
             "Chaque exécution produit de nouveaux tirages aléatoires."
         ),
     )
-    parser.add_argument("--P", type=int, default=3, help="nb de scénarios de référence (défaut: 3)")
-    parser.add_argument("--M", type=int, default=10, help="nb de capteurs, M >= P (défaut: 10)")
     parser.add_argument(
-        "--beta", type=float, default=2.0, help="dispersion des scénarios V = U**beta (défaut: 2.0)"
+        "--config",
+        type=str,
+        default=argparse.SUPPRESS,
+        metavar="CHEMIN",
+        help=f"fichier TOML de config (défaut : {CONFIG_DEFAUT} à la racine s'il existe)",
+    )
+    parser.add_argument(
+        "--P", type=int, default=argparse.SUPPRESS, help="nb de scénarios (défaut: 3)"
+    )
+    parser.add_argument(
+        "--M", type=int, default=argparse.SUPPRESS, help="nb de capteurs (défaut: 10)"
+    )
+    parser.add_argument(
+        "--beta", type=float, default=argparse.SUPPRESS, help="dispersion V = U**beta (défaut: 2.0)"
     )
     parser.add_argument(
         "--modele",
         type=int,
-        default=1,
+        default=argparse.SUPPRESS,
         choices=[1],
         help="loi de alpha_reel sur le simplexe (défaut: 1 = uniforme, Dirichlet)",
     )
     parser.add_argument(
         "--dirichlet-alpha",
         type=float,
-        default=1.0,
+        default=argparse.SUPPRESS,
         help="concentration de la Dirichlet de alpha_reel (défaut: 1 = uniforme)",
-    )
-    parser.add_argument(
-        "--methode",
-        type=str,
-        default="lstsq_simplexe",
-        help="méthode d'estimation de alpha (défaut: lstsq_simplexe)",
-    )
-    parser.add_argument(
-        "--mc",
-        type=int,
-        default=0,
-        metavar="N",
-        help="moyenne la CRLB sur N simulations Monte-Carlo (défaut: 0 = désactivé)",
     )
     parser.add_argument(
         "--h0",
         type=float,
-        default=1.0,
+        default=argparse.SUPPRESS,
         help="échelle h0 des capteurs (éq. (1) du PDF), appliquée à tous (défaut: 1)",
+    )
+    parser.add_argument(
+        "--methode",
+        type=str,
+        default=argparse.SUPPRESS,
+        help="méthode d'estimation : lstsq (éq. 5), lstsq_simplexe (défaut), emv_newton "
+        "(éq. 6-9), mcnl (éq. 10), map (éq. 11)",
+    )
+    parser.add_argument(
+        "--gamma",
+        type=float,
+        default=argparse.SUPPRESS,
+        help="a priori Dirichlet pour --methode map (défaut: 2.0)",
+    )
+    parser.add_argument(
+        "--mc",
+        type=int,
+        default=argparse.SUPPRESS,
+        metavar="N",
+        help="moyenne la CRLB sur N simulations Monte-Carlo (défaut: 0 = désactivé)",
     )
     parser.add_argument(
         "--capteurs",
         action="store_true",
-        help="affiche le classement complet des capteurs (du plus sûr à retirer au plus "
-        "critique) et le capteur recommandé i*",
+        default=argparse.SUPPRESS,
+        help="affiche le classement des capteurs à retirer (i* recommandé)",
     )
     parser.add_argument(
         "--retirer",
         type=int,
-        default=0,
+        default=argparse.SUPPRESS,
         metavar="K",
-        help="retrait glouton de K capteurs (classement recalculé à chaque étape), puis "
-        "affiche la BCR et la variance de prédiction de h_r après retrait",
+        help="retrait glouton de K capteurs + BCR après retrait (défaut: 0)",
     )
     parser.add_argument(
         "--critere",
         type=str,
-        default="h_r",
+        default=argparse.SUPPRESS,
         choices=list(CRITERES),
-        help="critère de classement : 'h_r' = variance de prédiction de la hauteur d'eau "
-        "(défaut), 'trace' = EQM sur alpha = trace(BCR)",
+        help="critère de sélection du capteur à retirer (tous à minimiser) : "
+        "'h_r' = I-optimalité, variance de prédiction de h_r (défaut) ; 'trace' = "
+        "A-optimalité, EQM sur alpha = trace(BCR) ; 'det' = D-optimalité, log det(BCR) ; "
+        "'lambda_max' = E-optimalité, pire valeur propre de BCR",
     )
     parser.add_argument(
         "--courbe-bcr",
         action="store_true",
-        help="explore toutes les possibilités de retrait (tous les sous-ensembles de "
-        "capteurs, de M à P) et affiche la courbe du meilleur critère atteignable en "
-        "fonction du nombre de capteurs restants, avec le chemin glouton en pointillé "
-        "(coût exponentiel ~2^M : refusé si M > 18, utiliser --courbe-glouton)",
+        default=argparse.SUPPRESS,
+        help="courbe BCR exhaustive, toutes les possibilités (coût ~2^M : refusé si M > 18)",
     )
     parser.add_argument(
         "--courbe-glouton",
         action="store_true",
-        help="trace la courbe du critère en fonction du nombre de capteurs restants "
-        "le long du retrait glouton (de M à P) : ~M^2/2 calculs de BCR, utilisable "
-        "pour tout M (ex. M=100, P=10)",
+        default=argparse.SUPPRESS,
+        help="courbe BCR le long du retrait glouton, de M à P (coût ~M^2/2, tout M)",
+    )
+    parser.add_argument(
+        "--comparer",
+        type=int,
+        nargs="?",
+        const=200,
+        default=argparse.SUPPRESS,
+        metavar="N",
+        help="compare les estimateurs sur N simulations Monte-Carlo (défaut si flag seul: 200) : "
+        "EQM empirique par méthode vs trace(BCR) (éq. (14)) et trace(BCR contrainte) (éq. (16))",
+    )
+    parser.add_argument(
+        "--oracle",
+        type=int,
+        default=argparse.SUPPRESS,
+        metavar="N",
+        help="classement ORACLE des capteurs : sur N simulations Monte-Carlo, EQM "
+        "empirique de l'estimateur (--methode) sans chaque capteur (vérité terrain "
+        "du retrait, intègre le bruit) ; coût N x M estimations (défaut: 0 = off)",
+    )
+    parser.add_argument(
+        "--methodes",
+        type=str,
+        default=argparse.SUPPRESS,
+        metavar="LISTE",
+        help="méthodes à comparer avec --comparer, séparées par des virgules (défaut: toutes)",
     )
     parser.add_argument(
         "--png",
         type=str,
-        default=None,
+        default=argparse.SUPPRESS,
         metavar="CHEMIN",
-        help="avec --courbe-bcr/--courbe-glouton : sauvegarde la courbe dans ce "
-        "fichier PNG (défaut si --fenetre n'est pas passé : schemas/bcr_vs_capteurs.png)",
+        help="sauvegarde le graphique dans ce PNG (défaut si --fenetre absent)",
     )
     parser.add_argument(
         "--fenetre",
         action="store_true",
-        help="avec --courbe-bcr/--courbe-glouton : ouvre la courbe dans une fenêtre "
-        "matplotlib interactive (machine avec écran ; sans écran, utiliser --png)",
+        default=argparse.SUPPRESS,
+        help="ouvre les graphiques dans des fenêtres matplotlib (machine avec écran) ; "
+        "toutes les figures sont affichées en même temps à la fin",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--no-fenetre",
+        action="store_false",
+        dest="fenetre",
+        default=argparse.SUPPRESS,
+        help="force la sortie PNG même si fenetre = true dans le fichier de config "
+        "(utile en SSH / sans écran)",
+    )
+    args = parser.parse_args(argv)
+
+    # Le fichier de config est la SEULE source de valeurs (pas de défaut dans le
+    # code) ; les options CLI passées explicitement le surchargent.
+    chemin = getattr(args, "config", None)
+    if chemin is None:
+        if not Path(CONFIG_DEFAUT).exists():
+            parser.error(
+                f"aucun fichier de configuration trouvé : créez {CONFIG_DEFAUT} "
+                "(cf. celui fourni à la racine du projet) ou passez --config CHEMIN"
+            )
+        chemin = CONFIG_DEFAUT
+    fichier = charger_config(chemin)
+    manquantes = [c for c in CLES_REQUISES if c not in fichier]
+    if manquantes:
+        parser.error(
+            f"clés manquantes dans {chemin} : {manquantes} "
+            f"(copiez le {CONFIG_DEFAUT} fourni à la racine du projet)"
+        )
+    args = argparse.Namespace(**{**fichier, **vars(args)})
+    args.config = chemin
+    if not args.png:
+        args.png = None
+    if args.critere not in CRITERES:
+        parser.error(f"critère invalide : {args.critere!r} (attendu : {CRITERES})")
+    if args.modele not in (1,):
+        parser.error(f"modele invalide : {args.modele!r} (attendu : 1)")
+    return args
+
+
+def _choisir_backend(fenetre: bool) -> None:
+    """Backend Agg (sans écran, fiable) sauf si on demande une fenêtre interactive."""
+    import matplotlib
+
+    if not fenetre:
+        matplotlib.use("Agg")
+
+
+def _sauvegarder_figure(fig, png: str) -> None:
+    """Sauvegarde la figure dans le fichier PNG `png` (répertoire créé si besoin)."""
+    import matplotlib.pyplot as plt
+
+    chemin = Path(png)
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(chemin, dpi=150)
+    plt.close(fig)
+    print(f"Figure sauvegardée dans : {chemin.resolve()}")
 
 
 def _afficher_courbes(
     courbes: list[tuple[list[int], list[float], str, dict]],
     critere: str,
-    png: str | None,
     fenetre: bool,
     titre: str,
-) -> None:
-    """Trace les courbes (m, valeur) et produit la figure (échelle log sur y).
+):
+    """Trace les courbes (m, valeur) sur une nouvelle figure (échelle log sur y).
 
     `courbes` : liste de (ms, vs, label, kwargs pour ax.plot), ms croissant.
-    Sortie : fenêtre matplotlib si `fenetre=True`, sinon sauvegarde PNG
-    (chemin `png`, ou `schemas/bcr_vs_capteurs.png` par défaut).
+    Retourne la figure (matplotlib) : c'est l'appelant qui décide de la
+    sauvegarder (PNG) ou de l'afficher (fenêtre, toutes les figures d'un coup).
     """
-    import matplotlib
-
-    if not fenetre:
-        matplotlib.use("Agg")  # backend sans écran, toujours fiable
-        if png is None:
-            png = "schemas/bcr_vs_capteurs.png"
+    _choisir_backend(fenetre)
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -175,26 +275,16 @@ def _afficher_courbes(
     ax.grid(True, alpha=0.3, which="both")
     ax.legend()
     fig.tight_layout()
-
-    if png is not None:
-        chemin = Path(png)
-        chemin.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(chemin, dpi=150)
-        plt.close(fig)
-        print(f"Courbe sauvegardée dans : {chemin.resolve()}")
-    else:
-        plt.show()
+    return fig
 
 
-def tracer_courbe_bcr(
-    H: np.ndarray, h_r: np.ndarray, critere: str, png: str | None = None, fenetre: bool = False
-) -> None:
+def tracer_courbe_bcr(H: np.ndarray, h_r: np.ndarray, critere: str, fenetre: bool = False):
     """Explore toutes les possibilités de retrait et trace la courbe du critère.
 
     Pour chaque nombre de capteurs restants m (de M à P), calcule le critère
     minimal atteignable sur tous les sous-ensembles de m capteurs (courbe
     pleine), ainsi que le critère le long du retrait glouton (pointillé),
-    imprime le tableau puis produit la figure.
+    imprime le tableau et retourne la figure.
     """
     points = courbe_bcr_exhaustive(H, h_r, critere=critere)
     points_glouton = courbe_bcr_gloutonne(H, h_r, critere=critere)
@@ -209,26 +299,24 @@ def tracer_courbe_bcr(
     vs = [v for _, v in points][::-1]
     mg = [m for m, _ in points_glouton][::-1]
     vg = [v for _, v in points_glouton][::-1]
-    _afficher_courbes(
+    return _afficher_courbes(
         [
             (ms, vs, "min sur toutes les possibilités", {"color": "tab:blue"}),
             (mg, vg, "retrait glouton", {"color": "tab:orange", "linestyle": "--", "marker": "s"}),
         ],
         critere,
-        png,
         fenetre,
         "BCR en fonction du nombre de capteurs\n(min exhaustif vs retrait glouton)",
     )
 
 
-def tracer_courbe_glouton(
-    H: np.ndarray, h_r: np.ndarray, critere: str, png: str | None = None, fenetre: bool = False
-) -> None:
+def tracer_courbe_glouton(H: np.ndarray, h_r: np.ndarray, critere: str, fenetre: bool = False):
     """Trace la courbe du critère le long du retrait glouton (de M à P).
 
     À chaque étape, le capteur retiré est le i* du classement sur les
     capteurs restants ; le critère est celui de la BCR recalculée par la
     définition. Coût ~M^2/2 calculs de BCR : utilisable pour tout M.
+    Retourne la figure.
     """
     points = courbe_bcr_gloutonne(H, h_r, critere=critere)
 
@@ -239,13 +327,59 @@ def tracer_courbe_glouton(
 
     ms = [m for m, _ in points][::-1]  # croissant pour la lisibilité (P -> M)
     vs = [v for _, v in points][::-1]
-    _afficher_courbes(
+    return _afficher_courbes(
         [(ms, vs, "retrait glouton", {"color": "tab:orange"})],
         critere,
-        png,
         fenetre,
         "BCR en fonction du nombre de capteurs\n(retrait glouton)",
     )
+
+
+def tracer_barres_comparaison(comp: ComparaisonMethodes, fenetre: bool = False):
+    """Graphique en barres : EQM empirique par méthode vs bornes de Cramér-Rao.
+
+    Barres = EQM moyenne ||alpha_estime - alpha_reel||^2 sur le Monte-Carlo
+    (± écart-type) ; lignes horizontales = trace(BCR) (éq. (14)) et
+    trace(BCR contrainte simplexe) (éq. (16)). Échelle log sur y.
+    Retourne la figure.
+    """
+    _choisir_backend(fenetre)
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    x = np.arange(len(comp.methodes))
+    ax.bar(
+        x,
+        comp.eqm_moyen,
+        yerr=comp.eqm_std,
+        capsize=4,
+        color="tab:blue",
+        alpha=0.8,
+        label="EQM empirique (Monte-Carlo)",
+    )
+    ax.axhline(
+        comp.trace_bcr,
+        color="tab:red",
+        linestyle="--",
+        label=f"trace(BCR), éq. (14) = {comp.trace_bcr:.4g}",
+    )
+    ax.axhline(
+        comp.trace_bcr_cont,
+        color="tab:green",
+        linestyle=":",
+        label=f"trace(BCR contrainte), éq. (16) = {comp.trace_bcr_cont:.4g}",
+    )
+    ax.set_xticks(x, comp.methodes, rotation=20, ha="right")
+    ax.set_yscale("log")
+    ax.set_ylabel("EQM ||alpha_estime - alpha_reel||², échelle log")
+    ax.set_title(
+        f"Comparaison des estimateurs — {comp.n_simulations} simulations "
+        f"(P={comp.P}, M={comp.M}, gamma={comp.gamma})"
+    )
+    ax.grid(True, alpha=0.3, which="both", axis="y")
+    ax.legend()
+    fig.tight_layout()
+    return fig
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -261,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     data = simulate(config)
 
     a_reel = data.alpha_reel
-    a_estime = estimate(data.H, data.x, method=args.methode)
+    a_estime = estimate(data.H, data.x, method=args.methode, gamma=args.gamma)
     fisher = fisher_information(data.H, data.h_r)
     crlb = cramer_rao_bound(data.H, data.h_r)
 
@@ -269,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
         f"Configuration : P={config.P}, M={config.M}, beta={config.beta}, "
         f"modele={config.modele}, dirichlet_alpha={config.dirichlet_alpha}, h0={args.h0}"
     )
+    if args.config:
+        print(f"(fichier de config : {args.config})")
     print(f"h_r          = {np.array2string(data.h_r, precision=3)}")
     print(f"x            = {np.array2string(data.x, precision=3)}")
     print(f"alpha_reel   = {np.array2string(a_reel, precision=4)} (somme = {a_reel.sum():.6f})")
@@ -295,6 +431,20 @@ def main(argv: list[str] | None = None) -> int:
             marque = "   <- i* recommandé" if i == cl.i_star else ""
             print(f"  {i:7d} | {v:.6f}{marque}")
 
+    if args.oracle > 0:
+        orc = monte_carlo_oracle_capteurs(
+            config, methode=args.methode, n_simulations=args.oracle, gamma=args.gamma
+        )
+        ordre = np.argsort(orc.eqm_sans, kind="stable")
+        print(
+            f"\nClassement ORACLE des {config.M} capteurs (méthode = {orc.methode}, "
+            f"{orc.n_simulations} simulations, EQM empirique sans le capteur) :"
+        )
+        print("  capteur | EQM sans ce capteur")
+        for i in ordre:
+            marque = "   <- i* recommandé" if i == orc.i_star else ""
+            print(f"  {i:7d} | {orc.eqm_sans[i]:.6f}{marque}")
+
     if args.retirer > 0:
         H_r, h_r_r, retires = retrait_glouton(data.H, data.h_r, args.retirer, critere=args.critere)
         bcr_r = cramer_rao_bound(H_r, h_r_r)
@@ -309,26 +459,90 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"  diag(H BCR H^T) = {np.array2string(var_pred, precision=4)}")
 
+    # Toutes les figures sont tracées d'abord, puis sorties ENSEMBLE à la fin :
+    # fenêtres (un seul plt.show() ouvre toutes les figures en même temps)
+    # ou PNG (si --png est donné avec plusieurs figures, suffixe anti-écrasement :
+    # out.png -> out-courbe.png, out-comparer.png).
+    PNG_DEFAUT = {
+        "courbe": "schemas/bcr_vs_capteurs.png",
+        "comparer": "schemas/comparaison_methodes.png",
+    }
+    figures_actives = [
+        n
+        for n, on in (
+            ("courbe", args.courbe_bcr or args.courbe_glouton),
+            ("comparer", args.comparer > 0),
+        )
+        if on
+    ]
+    figures: list = []  # (fig, nom)
+
+    def png_pour(nom: str) -> str | None:
+        """Chemin PNG pour la figure `nom` (None si affichage fenêtre)."""
+        if args.fenetre:
+            return None
+        if args.png is None:
+            return PNG_DEFAUT[nom]
+        if len(figures_actives) == 1:
+            return args.png
+        p = Path(args.png)
+        return str(p.with_name(f"{p.stem}-{nom}{p.suffix}"))
+
     if args.courbe_bcr:
         if args.M > 18:
             raise SystemExit(
                 f"--courbe-bcr avec M={args.M} est impossible (coût ~2^M sous-ensembles). "
                 "Utilise --courbe-glouton à la place (même courbe, chemin glouton seul)."
             )
-        tracer_courbe_bcr(
-            data.H, data.h_r, critere=args.critere, png=args.png, fenetre=args.fenetre
+        figures.append(
+            (
+                tracer_courbe_bcr(data.H, data.h_r, critere=args.critere, fenetre=args.fenetre),
+                "courbe",
+            )
         )
 
     if args.courbe_glouton:
-        tracer_courbe_glouton(
-            data.H, data.h_r, critere=args.critere, png=args.png, fenetre=args.fenetre
+        figures.append(
+            (
+                tracer_courbe_glouton(data.H, data.h_r, critere=args.critere, fenetre=args.fenetre),
+                "courbe",
+            )
         )
+
+    if args.comparer > 0:
+        if args.methodes is None:
+            methodes = list(METHODES_COMPARAISON)
+        elif isinstance(args.methodes, str):  # depuis la CLI : "a,b,c"
+            methodes = [m.strip() for m in args.methodes.split(",") if m.strip()]
+        else:  # depuis le fichier TOML : liste
+            methodes = list(args.methodes)
+        comp = comparer_methodes(config, methodes, n_simulations=args.comparer, gamma=args.gamma)
+        print(
+            f"\nComparaison des estimateurs sur {comp.n_simulations} simulations "
+            f"(P={comp.P}, M={comp.M}, gamma={comp.gamma}) :"
+        )
+        print("  méthode         | EQM empirique (± écart-type) | EQM / trace(BCR contrainte)")
+        for m, e, s in zip(comp.methodes, comp.eqm_moyen, comp.eqm_std, strict=True):
+            print(f"  {m:15s} | {e:.6f} ± {s:.6f}          | {e / comp.trace_bcr_cont:.2f}")
+        print(f"  trace(BCR), éq. (14)            = {comp.trace_bcr:.6f}")
+        print(f"  trace(BCR contrainte), éq. (16) = {comp.trace_bcr_cont:.6f}")
+        figures.append((tracer_barres_comparaison(comp, fenetre=args.fenetre), "comparer"))
 
     if args.mc > 0:
         crlb_moy = monte_carlo_crlb(config, n_simulations=args.mc)
         print(f"CRLB moyenne sur {args.mc} simulations (Monte-Carlo) =")
         print(np.array2string(crlb_moy, precision=4))
         print(f"sd moyens = {np.array2string(np.sqrt(np.diag(crlb_moy)), precision=4)}")
+
+    # Sortie des figures, toutes ensemble à la fin
+    if figures:
+        if args.fenetre:
+            import matplotlib.pyplot as plt
+
+            plt.show()  # ouvre TOUTES les figures en même temps
+        else:
+            for fig, nom in figures:
+                _sauvegarder_figure(fig, png_pour(nom))
     return 0
 
 

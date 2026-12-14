@@ -14,7 +14,7 @@ def test_courbe_glouton_produit_un_png(tmp_path, capsys):
     out = capsys.readouterr().out
     # le tableau imprime un point par taille de M à P
     assert "capteurs restants | critère" in out
-    assert "Courbe sauvegardée dans" in out
+    assert "Figure sauvegardée dans" in out
 
 
 def test_courbe_glouton_points_de_m_a_p(tmp_path, capsys):

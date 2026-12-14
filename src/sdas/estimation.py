@@ -1,12 +1,14 @@
 """Estimation des coefficients de mélange alpha à partir des mesures x et de H.
 
 Le modèle impose la contrainte du simplexe : alpha[j] >= 0 et sum_j alpha[j] = 1.
-Méthodes disponibles :
-- `lstsq` : moindres carrés sans contrainte (référence) ;
-- `lstsq_simplexe` : moindres carrés sous contrainte du simplexe (méthode par défaut) ;
+Méthodes disponibles (cf. Estimation_de_alpha.pdf) :
+- `lstsq` : moindres carrés sans contrainte (MCO, éq. (5)) — référence ;
+- `lstsq_simplexe` : moindres carrés sous contrainte du simplexe (défaut) ;
 - `emv_newton` : maximum de vraisemblance par Newton-Raphson initialisé par MCO
-  projeté sur le simplexe (éq. (6)-(9) du PDF), pour comparer l'erreur réelle de
-  l'estimation à la BCR prédite.
+  projeté sur le simplexe (éq. (6)-(9)) ;
+- `mcnl` : régression logarithmique sur ln x_m (éq. (10)) — robuste aux pics ;
+- `map` : estimateur bayésien MAP avec a priori Dirichlet (éq. (11)) — régularise
+  quand H est mal conditionnée (beta petit).
 """
 
 from __future__ import annotations
@@ -25,6 +27,52 @@ def least_squares(H: np.ndarray, x: np.ndarray) -> np.ndarray:
     return alpha
 
 
+def _slsqp_simplexe(
+    objective: Callable[[np.ndarray], float],
+    jacobian: Callable[[np.ndarray], np.ndarray],
+    x0_list: list[np.ndarray],
+    P: int,
+    nom: str,
+    borne_inf: float = 0.0,
+) -> np.ndarray:
+    """Minimise `objective` sur le simplexe {a >= borne_inf, sum a = 1} par SLSQP.
+
+    SLSQP peut échouer (« positive directional derivative for linesearch »)
+    depuis un mauvais point de départ : on essaie chaque x0 de `x0_list`
+    (typiquement le centre du simplexe, puis le MCO projeté) avant d'abandonner.
+    """
+    constraints = [
+        {"type": "eq", "fun": lambda a: float(np.sum(a) - 1.0), "jac": lambda a: np.ones_like(a)}
+    ]
+    bounds = [(borne_inf, 1.0)] * P
+    meilleur = None
+    for x0 in x0_list:
+        result = minimize(
+            objective,
+            x0,
+            jac=jacobian,
+            bounds=bounds,
+            constraints=constraints,
+            method="SLSQP",
+            options={"maxiter": 1000, "ftol": 1e-12},
+        )
+        if result.success:
+            return result.x
+        # SLSQP peut signaler un échec (« positive directional derivative »)
+        # alors qu'il a quasi-convergé : on garde le meilleur point trouvé
+        if meilleur is None or objective(result.x) < objective(meilleur.x):
+            meilleur = result
+    return meilleur.x
+
+
+def _points_initiaux(H: np.ndarray, x: np.ndarray, P: int) -> list[np.ndarray]:
+    """Points de départ pour SLSQP : centre du simplexe, puis MCO projeté sur le simplexe."""
+    mco = projection_simplexe(least_squares(H, x))
+    mco = np.clip(mco, 1e-12, None)  # composantes strictement positives
+    mco /= mco.sum()
+    return [np.full(P, 1.0 / P), mco]
+
+
 def least_squares_simplex(H: np.ndarray, x: np.ndarray) -> np.ndarray:
     """Moindres carrés sous contrainte : argmin ||x - H·alpha||² avec alpha >= 0 et sum alpha = 1.
 
@@ -39,21 +87,7 @@ def least_squares_simplex(H: np.ndarray, x: np.ndarray) -> np.ndarray:
     def jacobian(a: np.ndarray) -> np.ndarray:
         return -2.0 * (H.T @ (x - H @ a))
 
-    constraints = [
-        {"type": "eq", "fun": lambda a: float(np.sum(a) - 1.0), "jac": lambda a: np.ones_like(a)}
-    ]
-    result = minimize(
-        objective,
-        np.full(P, 1.0 / P),
-        jac=jacobian,
-        bounds=[(0.0, 1.0)] * P,
-        constraints=constraints,
-        method="SLSQP",
-        options={"maxiter": 500, "ftol": 1e-12},
-    )
-    if not result.success:
-        raise RuntimeError(f"échec de l'optimisation SLSQP : {result.message}")
-    return result.x
+    return _slsqp_simplexe(objective, jacobian, _points_initiaux(H, x, P), P, "lstsq_simplexe")
 
 
 def projection_simplexe(v: np.ndarray) -> np.ndarray:
@@ -101,6 +135,62 @@ def maximum_vraisemblance_newton(
     return alpha
 
 
+def regression_log(H: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Régression logarithmique (MCNL sur ln x_m), éq. (10) du PDF.
+
+    Avec x_m = (Hα)_m · E_m et E_m ~ Exp(1), on a E[ln x_m] = ln(Hα)_m - γ_E
+    (γ_E = constante d'Euler-Mascheroni) et Var(ln x_m) = π²/6 (homoscédastique) :
+
+        alpha_hat = argmin_{alpha dans Δ_P} sum_m (ln x_m + γ_E - ln(Hα)_m)²
+
+    Le bruit multiplicatif devient additif et de variance constante : robuste
+    aux réalisations extrêmes de la loi exponentielle.
+    """
+    P = H.shape[1]
+    gamma_e = float(np.euler_gamma)
+    log_x = np.log(np.clip(x, 1e-12, None))
+
+    def objective(a: np.ndarray) -> float:
+        r = log_x + gamma_e - np.log(np.clip(H @ a, 1e-12, None))
+        return float(r @ r)
+
+    def jacobian(a: np.ndarray) -> np.ndarray:
+        mu = np.clip(H @ a, 1e-12, None)
+        r = log_x + gamma_e - np.log(mu)
+        return -2.0 * (H.T @ (r / mu))
+
+    return _slsqp_simplexe(
+        objective, jacobian, _points_initiaux(H, x, P), P, "mcnl", borne_inf=1e-12
+    )
+
+
+def map_dirichlet(H: np.ndarray, x: np.ndarray, gamma: float = 2.0) -> np.ndarray:
+    """Estimateur bayésien MAP avec a priori Dirichlet(gamma, ..., gamma), éq. (11) du PDF.
+
+        alpha_hat = argmax_{1^T alpha = 1}  l(alpha) + (gamma - 1) * sum_p ln alpha_p
+
+    avec l(alpha) = -sum_m [ln(Hα)_m + x_m/(Hα)_m] (éq. (6)). La barrière
+    logarithmique (gamma > 1) régularise l'inversion quand H est mal
+    conditionnée (beta -> 0) et garantit alpha_p > 0.
+    """
+    if gamma <= 0:
+        raise ValueError(f"gamma doit être > 0 (reçu : {gamma})")
+    P = H.shape[1]
+
+    def objective(a: np.ndarray) -> float:
+        # on minimise -l(alpha) - (gamma-1) * sum ln alpha_p
+        mu = np.clip(H @ a, 1e-12, None)
+        return float(np.sum(np.log(mu) + x / mu) - (gamma - 1.0) * np.sum(np.log(a)))
+
+    def jacobian(a: np.ndarray) -> np.ndarray:
+        mu = np.clip(H @ a, 1e-12, None)
+        return H.T @ ((mu - x) / mu**2) - (gamma - 1.0) / a
+
+    return _slsqp_simplexe(
+        objective, jacobian, _points_initiaux(H, x, P), P, "map", borne_inf=1e-12
+    )
+
+
 _METHODS: dict[str, Estimator] = {
     "lstsq": least_squares,
     "moindres_carres": least_squares,
@@ -109,12 +199,24 @@ _METHODS: dict[str, Estimator] = {
     "emv_newton": maximum_vraisemblance_newton,
     "emv": maximum_vraisemblance_newton,
     "maximum_vraisemblance_newton": maximum_vraisemblance_newton,
+    "mcnl": regression_log,
+    "regression_log": regression_log,
+    "map": map_dirichlet,
+    "map_dirichlet": map_dirichlet,
 }
 
 
-def estimate(H: np.ndarray, x: np.ndarray, method: str = "lstsq_simplexe") -> np.ndarray:
+def methodes_disponibles() -> list[str]:
+    """Liste des noms de méthodes d'estimation enregistrées."""
+    return sorted(_METHODS)
+
+
+def estimate(
+    H: np.ndarray, x: np.ndarray, method: str = "lstsq_simplexe", gamma: float = 2.0
+) -> np.ndarray:
     """Estime alpha avec la méthode demandée (par défaut : moindres carrés sur le simplexe).
 
+    `gamma` n'est utilisé que par la méthode `map` (a priori Dirichlet).
     Lève NotImplementedError si la méthode n'a pas encore été définie.
     """
     try:
@@ -123,4 +225,6 @@ def estimate(H: np.ndarray, x: np.ndarray, method: str = "lstsq_simplexe") -> np
         raise NotImplementedError(
             f"méthode '{method}' à définir plus tard ; méthodes disponibles : {sorted(_METHODS)}"
         ) from None
+    if estimator is map_dirichlet:
+        return estimator(H, x, gamma=gamma)
     return estimator(H, x)

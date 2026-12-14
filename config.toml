@@ -1,0 +1,33 @@
+# Configuration de sdas — OBLIGATOIRE : il n'y a plus de valeurs par défaut dans
+# le code. `uv run sdas` charge automatiquement ce fichier depuis le répertoire
+# courant ; `uv run sdas --config autre.toml` charge un autre fichier.
+# Priorité : option CLI > ce fichier. Exemple : uv run sdas --P 4 écrase P = 3.
+# Toutes les clés sont requises (erreur explicite si l'une manque).
+
+[simulation]
+P = 10                 # nb de scénarios de référence
+M = 100                # nb de capteurs (M >= P)
+beta = 2.0            # dispersion des scénarios (h[i,j] = h0[i] * U**beta)
+modele = 1            # loi de alpha_reel sur le simplexe (1 = uniforme, Dirichlet)
+dirichlet_alpha = 1.0 # concentration de la Dirichlet de alpha_reel
+h0 = 1.0              # échelle des capteurs : scalaire, ou liste de M valeurs
+
+[estimation]
+methode = "lstsq_simplexe"  # lstsq | lstsq_simplexe | emv_newton | mcnl | map
+gamma = 2.0                 # a priori Dirichlet, uniquement pour methode = "map"
+
+[experiences]
+mc = 0                # moyenne la CRLB sur N simulations Monte-Carlo (0 = off)
+capteurs = false      # classement des capteurs à retirer (i* recommandé)
+retirer = 0           # retrait glouton de K capteurs + BCR après retrait
+critere = "h_r"       # critère de retrait : h_r | trace | det | lambda_max
+courbe_bcr = false    # courbe BCR exhaustive, toutes possibilités (M <= 18)
+courbe_glouton = true # courbe BCR le long du retrait glouton (tout M, ex. M=100)
+comparer = 200        # compare les estimateurs sur N simulations Monte-Carlo
+oracle = 0            # classement oracle des capteurs (EQM empirique sans chacun), 0 = off
+methodes = ["lstsq", "lstsq_simplexe", "emv_newton", "mcnl", "map"]  # pour comparer
+
+[affichage]
+png = ""              # chemin du PNG ("" = défaut schemas/*.png)
+fenetre = true       # true = fenêtres matplotlib, toutes en même temps à la fin
+                     # (--no-fenetre en CLI force le PNG, ex. en SSH)

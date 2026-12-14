@@ -210,3 +210,18 @@ def test_emv_newton_sans_bruit_retrouve_alpha_et_respecte_simplexe():
     a_bruit = maximum_vraisemblance_newton(data.H, data.x)
     assert np.all(a_bruit >= 0)
     assert np.isclose(a_bruit.sum(), 1.0)
+
+
+def test_valeur_critere_det_et_lambda_max():
+    data = _data()
+    bcr = cramer_rao_bound(data.H, data.h_r)
+    signe, logdet = np.linalg.slogdet(bcr)
+    assert np.isclose(valeur_critere(data.H, bcr, "det"), signe * logdet)
+    assert np.isclose(valeur_critere(data.H, bcr, "lambda_max"), np.linalg.eigvalsh(bcr)[-1])
+    # le classement fonctionne avec les nouveaux critères (tri croissant, i* en tête)
+    for critere in ("det", "lambda_max"):
+        cl = classement_capteurs(data.H, data.h_r, critere=critere)
+        assert np.all(np.diff(cl.valeurs_sans) >= 0)
+        assert cl.capteurs[0] == cl.i_star
+    with pytest.raises(ValueError, match="critère inconnu"):
+        valeur_critere(data.H, bcr, "bidon")
