@@ -26,6 +26,9 @@ _SECTIONS_CONFIG: dict[str, set[str]] = {
         "stats",
         "var_mc",
         "methodes",
+        "courbes",
+        "hist",
+        "hist_m",
     },
     "affichage": {"png", "fenetre"},
 }

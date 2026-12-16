@@ -176,6 +176,36 @@ def courbe_bcr_exhaustive(
     return points
 
 
+def chemin_glouton(H: np.ndarray, h_r: np.ndarray, critere: str = "h_r") -> list[list[int]]:
+    """Chemin du retrait glouton : sous-ensembles de capteurs restants à chaque étape.
+
+    `chemin[k]` = indices (dans H d'origine) des capteurs restants après k
+    retraits ; les tailles vont de M à P (décroissant). Le choix du capteur
+    retiré à chaque étape est piloté par `h_r` (et `critere`).
+    """
+    M, P = H.shape
+    restants = list(range(M))
+    chemin = [list(restants)]
+    while len(restants) > P:
+        i_local = classement_capteurs(H[restants], h_r[restants], critere=critere).i_star
+        del restants[i_local]
+        chemin.append(list(restants))
+    return chemin
+
+
+def courbe_bcr_sur_chemin(
+    H: np.ndarray, chemin: list[list[int]], h_r: np.ndarray, critere: str = "h_r"
+) -> list[tuple[int, float]]:
+    """Valeurs du critère BCR le long d'un chemin de retrait donné, pour un `h_r` donné.
+
+    Permet de comparer plusieurs BCR (ex. alpha_reel vs alpha = 1/P) sur le
+    MÊME sous-ensemble de capteurs à chaque étape. Le critère est évalué avec
+    le H complet, comme dans `classement_capteurs`. Retourne une liste de
+    couples (m, valeur) avec m décroissant de M à P.
+    """
+    return [(len(s), valeur_critere(H, cramer_rao_bound(H[s], h_r[s]), critere)) for s in chemin]
+
+
 def courbe_bcr_gloutonne(
     H: np.ndarray, h_r: np.ndarray, critere: str = "h_r"
 ) -> list[tuple[int, float]]:
@@ -185,15 +215,4 @@ def courbe_bcr_gloutonne(
     restants et on évalue le critère avec la BCR recalculée par la définition.
     Retourne une liste de couples (m, valeur) avec m décroissant de M à P.
     """
-    M, P = H.shape
-    restants = list(range(M))
-    points = [(M, valeur_critere(H, cramer_rao_bound(H, h_r), critere))]
-    while len(restants) > P:
-        H_c = H[restants]
-        h_c = h_r[restants]
-        i_local = classement_capteurs(H_c, h_c, critere=critere).i_star
-        del restants[i_local]
-        bcr_c = cramer_rao_bound(H[restants], h_r[restants])
-        # critère avec le H complet, comme dans `classement_capteurs`
-        points.append((len(restants), valeur_critere(H, bcr_c, critere)))
-    return points
+    return courbe_bcr_sur_chemin(H, chemin_glouton(H, h_r, critere), h_r, critere)

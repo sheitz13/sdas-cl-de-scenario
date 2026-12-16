@@ -11,7 +11,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sdas.capteurs import CRITERES, classement_capteurs, valeur_critere
+from sdas.capteurs import (
+    CRITERES,
+    chemin_glouton,
+    classement_capteurs,
+    courbe_bcr_sur_chemin,
+    valeur_critere,
+)
 from sdas.config import SimulationConfig
 from sdas.estimation import estimate, methodes_disponibles
 from sdas.model import cramer_rao_bound, cramer_rao_bound_contraint
@@ -332,37 +338,60 @@ def courbe_bcr_et_variance_glouton(
     methodes: tuple[str, ...] = ("lstsq", "emv_newton"),
     n_bruits: int = 20,
     seed: int | None = None,
-) -> tuple[list[tuple[int, float]], list[tuple[int, dict[str, dict[str, float]]]], np.ndarray]:
-    """Courbe BCR, variance ET biais empiriques de l'estimateur le long du retrait glouton.
+    alpha_reel: np.ndarray | None = None,
+) -> tuple[
+    list[tuple[int, float]],
+    list[tuple[int, float]] | None,
+    list[tuple[int, dict[str, dict[str, float]]]] | None,
+]:
+    """Courbes trace(BCR) (deux alpha) et variance/biais empiriques, le long du retrait glouton.
 
-    Un seul parcours glouton (de M à P capteurs restants) produit les trois
-    courbes, pour rester en O(M^2) classements :
+    Un seul parcours glouton (de M à P capteurs restants), piloté par `h_r0` et
+    `critere` (le critère ne sert qu'au CHOIX des capteurs à retirer), produit
+    toutes les courbes (O(M^2) classements). Le point alpha = 1/P ne sert QUE
+    pour la BCR (indépendance des alphas) ; les estimateurs sont mesurés aux
+    conditions réelles (alpha_reel). Les courbes BCR affichées sont des
+    **trace(BCR)** — la seule grandeur directement comparable à la variance des
+    estimateurs de alpha (éq. (14) : sum_p Var(alpha_hat_p) >= trace(BCR)) :
 
-    - `points_bcr` : (m, critère BCR avec les m capteurs restants), comme
-      `courbe_bcr_gloutonne` ;
-    - `points_stats` : (m, {méthode: {"var": ..., "biais": ...}}), calculés avec
-      `n_bruits` tirages du bruit x ~ Exp(h_r[S]) à chaque étape (H et le
-      sous-ensemble S fixés, alpha_reel fixé à 1/P) :
-      var   = E ||alpha_hat - E[alpha_hat]||^2  (variance propre de l'estimateur),
-      biais = ||E[alpha_hat] - alpha_reel||     (espérance de l'erreur).
+    - `points_bcr` : (m, trace(BCR) avec les m capteurs restants) évaluée avec
+      `h_r0 = H @ (1/P)` — la BCR **indépendante de alpha** ;
+    - `points_bcr_reel` : idem avec `h_r = H @ alpha_reel` sur le MÊME chemin,
+      pour comparer les deux (None si `alpha_reel` non fourni) ;
+    - `points_stats` : None si `n_bruits < 1`, sinon (m, {méthode: {"var",
+      "se_var", "biais", "se_biais"}}) : à chaque étape, H, S et **alpha_reel
+      sont fixés**, seuls les `n_bruits` tirages du bruit x ~ Exp((H@alpha_reel)[S])
+      varient, d'où la variance PROPRE de l'estimateur aux conditions réelles :
+      var      = E ||alpha_hat - E[alpha_hat]||^2  (= trace(Cov)),
+      se_var   = ecart-type des var_k / sqrt(n_bruits)  (incertitude à 1σ sur var),
+      biais    = ||E[alpha_hat] - alpha_reel||  (norme du VECTEUR de biais),
+      se_biais = ecart-type des ||err_k|| / sqrt(n_bruits)  (incertitude à 1σ sur le biais).
 
-    alpha_reel est fixé à (1/P, ..., 1/P) pour mesurer variance et biais propres
-    de l'estimateur (comparables à la BCR), pas la dispersion de alpha_reel.
-    Coût : (M-P+1) x n_bruits x len(methodes) estimations + le parcours glouton.
+    `alpha_reel` est requis dès que `n_bruits >= 1`. Coût :
+    (M-P+1) x n_bruits x len(methodes) estimations + le parcours glouton.
     """
-    if n_bruits < 1:
-        raise ValueError("n_bruits doit être >= 1")
+    if n_bruits < 0:
+        raise ValueError("n_bruits doit être >= 0 (0 = pas de variance empirique)")
     if critere not in CRITERES:
         raise ValueError(f"critère inconnu : {critere!r} (attendu : {CRITERES})")
     M, P = H.shape
     rng = np.random.default_rng(seed)
     methodes = tuple(methodes)
-    alpha_reel = np.full(P, 1.0 / P)
-    h_r = np.clip(H @ alpha_reel, 1e-12, None)
+    alpha_1p = np.full(P, 1.0 / P)
+    h_r0 = np.clip(H @ alpha_1p, 1e-12, None)  # BCR indépendante de alpha
+    if alpha_reel is None:
+        if n_bruits >= 1:
+            raise ValueError("alpha_reel est requis pour mesurer la variance (n_bruits >= 1)")
+        h_r_reel = None
+    else:
+        alpha_reel = np.asarray(alpha_reel, dtype=float)
+        if alpha_reel.shape != (P,):
+            raise ValueError(f"alpha_reel doit être de taille P={P}")
+        h_r_reel = np.clip(H @ alpha_reel, 1e-12, None)
 
     def stats_etape(restants: list[int]) -> dict[str, dict[str, float]]:
         H_s = H[restants]
-        h_s = h_r[restants]
+        h_s = h_r_reel[restants]  # bruit aux conditions réelles (alpha_reel)
         estims: dict[str, list[np.ndarray]] = {m: [] for m in methodes}
         for _ in range(n_bruits):
             x = rng.exponential(scale=h_s)
@@ -375,18 +404,89 @@ def courbe_bcr_et_variance_glouton(
             var_k = np.sum((arr - moy) ** 2, axis=1)  # variance totale par tirage
             var = float(var_k.mean())
             se_var = float(var_k.std() / np.sqrt(n_bruits))  # erreur standard de la variance
-            biais = float(np.linalg.norm(moy - alpha_reel))
-            out[m] = {"var": var, "se_var": se_var, "biais": biais}
+            biais = float(np.linalg.norm(moy - alpha_reel))  # norme du vecteur de biais
+            # incertitude à 1σ sur le biais : ecart-type des normes d'erreur / sqrt(K)
+            err_k = np.linalg.norm(arr - alpha_reel, axis=1)
+            se_biais = float(err_k.std() / np.sqrt(n_bruits))
+            out[m] = {"var": var, "se_var": se_var, "biais": biais, "se_biais": se_biais}
         return out
 
-    restants = list(range(M))
-    points_bcr = [(M, valeur_critere(H, cramer_rao_bound(H, h_r), critere))]
-    points_stats = [(M, stats_etape(restants))]
-    while len(restants) > P:
-        i_local = classement_capteurs(H[restants], h_r[restants], critere=critere).i_star
-        del restants[i_local]
-        m = len(restants)
-        bcr = cramer_rao_bound(H[restants], h_r[restants])
-        points_bcr.append((m, valeur_critere(H, bcr, critere)))  # critère avec H complet
-        points_stats.append((m, stats_etape(restants)))
-    return points_bcr, points_stats, alpha_reel
+    # un seul chemin glouton (piloté par h_r0 et le critère), évalué pour chaque h_r
+    # en trace(BCR) : grandeur affichée (comparable à la variance de alpha_hat, éq. (14))
+    chemin = chemin_glouton(H, h_r0, critere=critere)
+    points_bcr = courbe_bcr_sur_chemin(H, chemin, h_r0, "trace")
+    points_bcr_reel = (
+        courbe_bcr_sur_chemin(H, chemin, h_r_reel, "trace") if h_r_reel is not None else None
+    )
+    points_stats = [(len(s), stats_etape(s)) for s in chemin] if n_bruits >= 1 else None
+    return points_bcr, points_bcr_reel, points_stats
+
+
+@dataclass(frozen=True)
+class HistogrammeBCR:
+    """Histogramme de trace(BCR) à m capteurs fixés, sur des tirages de alpha.
+
+    Attributes:
+        m: nombre de capteurs restants (sous-ensemble du chemin glouton).
+        sous_ensemble: indices (dans H) des m capteurs retenus.
+        bcr_1p: trace(BCR) au point alpha = 1/P sur ce sous-ensemble (référence).
+        valeurs: trace(BCR) pour chaque alpha tiré ~ Dirichlet(dirichlet_alpha).
+        dirichlet_alpha: concentration de la loi de alpha.
+        n_tirages: nombre de tirages de alpha.
+    """
+
+    m: int
+    sous_ensemble: list[int]
+    bcr_1p: float
+    valeurs: np.ndarray
+    dirichlet_alpha: float
+    n_tirages: int
+
+
+def histogramme_bcr_alpha(
+    H: np.ndarray,
+    critere: str = "h_r",
+    m: int = 20,
+    dirichlet_alpha: float = 1.0,
+    n_tirages: int = 1000,
+    seed: int | None = None,
+) -> HistogrammeBCR:
+    """Histogramme de trace(BCR) à m capteurs fixés, comparé au point alpha = 1/P.
+
+    Le sous-ensemble de m capteurs est celui du chemin de retrait glouton
+    (piloté par h_r0 = H @ (1/P) et `critere`) à l'étape m — le même que le
+    graphe trace(BCR) vs nb de capteurs, dont la BCR ET le retrait sont
+    optimisés sur alpha = 1/P. On tire ensuite `n_tirages` alphas
+    ~ Dirichlet(dirichlet_alpha) (la loi de alpha_reel) et on calcule
+    trace(BCR(H[S], (H @ alpha)[S])) pour chacun : même H, même sous-ensemble,
+    seul alpha varie. La question : le point alpha = 1/P (sur lequel la BCR et
+    le retrait sont optimisés) est-il représentatif de la BCR obtenue pour un
+    alpha quelconque ? Retourne la référence bcr_1p et les n_tirages valeurs.
+    """
+    if n_tirages < 1:
+        raise ValueError("n_tirages doit être >= 1")
+    if critere not in CRITERES:
+        raise ValueError(f"critère inconnu : {critere!r} (attendu : {CRITERES})")
+    M, P = H.shape
+    if not P <= m <= M:
+        raise ValueError(f"m={m} invalide : il faut P <= m <= M (P={P}, M={M})")
+    rng = np.random.default_rng(seed)
+    alpha_1p = np.full(P, 1.0 / P)
+    h_r0 = np.clip(H @ alpha_1p, 1e-12, None)
+    chemin = chemin_glouton(H, h_r0, critere=critere)
+    sous_ensemble = chemin[M - m]  # chemin[k] : M - k capteurs restants
+    S = np.asarray(sous_ensemble)
+    bcr_1p = valeur_critere(H, cramer_rao_bound(H[S], h_r0[S]), "trace")
+    valeurs = np.empty(n_tirages)
+    for k in range(n_tirages):
+        alpha = rng.dirichlet(np.full(P, dirichlet_alpha))
+        h_r_a = np.clip(H @ alpha, 1e-12, None)
+        valeurs[k] = valeur_critere(H, cramer_rao_bound(H[S], h_r_a[S]), "trace")
+    return HistogrammeBCR(
+        m=m,
+        sous_ensemble=sous_ensemble,
+        bcr_1p=bcr_1p,
+        valeurs=valeurs,
+        dirichlet_alpha=dirichlet_alpha,
+        n_tirages=n_tirages,
+    )

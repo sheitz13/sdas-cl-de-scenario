@@ -46,9 +46,9 @@ methode = "emv_newton"
 
 [experiences]
 courbe_glouton = true
-comparer = 200
-methodes = ["lstsq", "emv_newton"]   # estimateurs comparés (MCO + EMV Newton)
-stats = 200          # E[alpha_hat], Var(alpha_hat) de MCO et EMV Newton vs BCR
+comparer = 200       # EQM/biais/Var des estimateurs aux alphas réelles vs BCR
+methodes = ["lstsq"]                 # estimateur étudié : MCO (EMV Newton biaisé, non étudié)
+stats = 1000         # E[alpha_hat], Var(alpha_hat) par composante vs E[BCR_pp] (alpha fixé = 1/P)
 
 [affichage]
 fenetre = true        # ou png = "ma_figure.png"
@@ -106,17 +106,99 @@ uv run sdas --P 10 --M 100 --courbe-glouton            # PNG dans schemas/
 uv run sdas --P 10 --M 100 --courbe-glouton --fenetre   # fenêtre interactive
 ```
 
-Avec `var_mc = K > 0` dans `[experiences]` (défaut 30, ou `--var-mc K`), le
-même graphe superpose aussi la **variance empirique ± son erreur standard**
-(`se = écart-type des variances individuelles / sqrt(K)`) des estimateurs (MCO
-et EMV Newton) en fonction du nombre de capteurs restants — calculée uniquement
-le long du chemin de retrait glouton (coût `(M-P+1) × K × 2` estimations), avec
-`alpha_reel` fixé à `1/P` et `K` tirages de bruit par étape. La variance se lit
-sur l'axe de droite (pointillés, avec barres d'erreur) : elle suit la BCR et
-explose près de `m = P`.
+Avec `var_mc = K > 0` dans `[experiences]` (défaut 30, ou `--var-mc K`), on
+produit en plus un **graphe séparé** (`schemas/var_vs_capteurs.png`) qui compare
+**`trace(Cov)` des estimateurs** (MCO et EMV Newton, mesurée **à alpha_reel** ;
+`Cov` = matrice de covariance P×P, `trace(Cov)` = somme des `Var(alpha_hat_p)`)
+à **`trace(BCR)` évaluée en alpha = 1/P** — **un seul axe**, car ce sont les
+mêmes unités : éq. (14), `trace(Cov) >= trace(BCR)`. Les courbes portent le label
+`trace(Cov) ± σ/√N` (σ/√N = erreur standard Monte-Carlo sur K tirages).
+C'est le graphe de l'**efficacité** des estimateurs : on doit lire
+`trace(Cov) >= trace(BCR)`, l'EMV Newton « touchant » la borne. Deux références
+BCR sur le même axe : `BCR, alpha = 1/P — trace(BCR)` (orange, plein — même
+label/couleur que le graphe BCR, étalon indépendant des alphas) et
+`BCR, alpha_reel — trace(BCR)` (bleu, pointillé — **borne stricte** au point
+où la variance est mesurée : l'éq. (14) ne vaut que sans biais, au même alpha).
+Si `trace(Cov)` passe sous `trace(BCR alpha_reel)`, c'est la **signature d'un
+biais** (la CRLB ne borne que les estimateurs sans biais).
+Indépendamment de `--critere` (qui sert uniquement au choix des capteurs à
+retirer), ce graphe trace toujours `trace(BCR)`. La variance est calculée
+uniquement le long du chemin de retrait glouton (coût `(M-P+1) × K × 2`
+estimations) : à chaque étape, H, le sous-ensemble S et alpha_reel sont fixés,
+seuls les `K` tirages de bruit `x ~ Exp((H @ alpha_reel)[S])` varient ;
+trace(Cov) et trace(BCR) suivent la même tendance et explosent près de `m = P`.
 
-Les graphiques vont par défaut dans `schemas/bcr_vs_capteurs.png` (courbes BCR)
-et `schemas/comparaison_methodes.png` (comparaison des estimateurs) ; si
+Toujours avec `var_mc = K > 0`, un **troisième graphe séparé**
+(`schemas/biais_vs_capteurs.png`) trace le **biais de l'estimateur étudié**
+(défaut : **MCO** — voir plus bas) en fonction du nombre de capteurs restants,
+avec l'incertitude à **± 1σ** (`se_biais = écart-type des ||err_k|| / √K`) :
+`biais = ||E[alpha_hat] − alpha_reel||` (norme du vecteur de biais).
+**Plancher Monte-Carlo** (pointillé noir) : la norme d'une moyenne bruitée est
+toujours positive, donc même un estimateur exactement sans biais afficherait
+`plancher = √(trace(Cov)/K)` — un point **sous** ce plancher = biais non détectable
+statistiquement ; un vrai biais est **au-dessus**.
+
+Le graphe BCR (`schemas/bcr_vs_capteurs.png`) n'affiche **que les courbes
+trace(BCR)** (pas de variance superposée) — la même grandeur que le graphe var,
+sur un seul axe, donc les deux graphes sont directement cohérents (mêmes valeurs
+aux mêmes `m`) : deux courbes sur le même chemin glouton, pour les comparer —
+`trace(BCR)` avec `alpha = 1/P` (`h_r0 = H @ (1/P)`, indépendante de alpha,
+orange) et `trace(BCR)` avec le vrai `alpha_reel` (`h_r = H @ alpha_reel`, bleu,
+pointillé). Le tableau imprimé donne les deux valeurs côte à côte pour chaque
+`m`. `--critere` ne sert ici qu'au **choix des capteurs à retirer** (indiqué
+dans le titre), pas à l'affichage : on trace toujours `trace(BCR)`, la grandeur
+qui borne la variance de `alpha_hat` (éq. (14)). La **variance empirique** a son
+propre graphe séparé, `schemas/var_vs_capteurs.png` (un axe `trace(Cov)`/`trace(BCR)`, barres ± σ/√N).
+
+L'option `--courbes` (clé `courbes` dans `[experiences]`) choisit quelles
+familles de courbes sont produites : `bcr_1p` (trace(BCR) alpha = 1/P),
+`bcr_reel` (trace(BCR) alpha_reel) → graphe `bcr_vs_capteurs.png` ; `var`
+(trace(Cov) des estimateurs à alpha_reel vs trace(BCR) alpha = 1/P, un seul axe)
+→ graphe `var_vs_capteurs.png` ; `biais` (biais de l'estimateur étudié — MCO
+par défaut — ± 1σ vs nb de capteurs) → graphe `biais_vs_capteurs.png`.
+`var` et `biais` nécessitent `var_mc > 0`. Défaut
+`["bcr_1p", "bcr_reel", "var", "biais"]` (trois graphes) :
+
+```bash
+uv run sdas --courbe-glouton                            # 3 graphes : BCR (x2), var, biais
+uv run sdas --courbe-glouton --courbes bcr_1p,bcr_reel  # 1 graphe : que les 2 BCR
+uv run sdas --courbe-glouton --courbes bcr_1p           # 1 graphe : BCR alpha = 1/P seule
+uv run sdas --courbe-glouton --courbes var              # 1 graphe : variance seule
+uv run sdas --courbe-glouton --courbes biais            # 1 graphe : biais MCO ± 1σ
+```
+
+**Alpha = 1/P est-il représentatif ?** (`--hist N --hist-m M`, défaut
+`hist = 1000`, `hist_m = 20`) : le retrait des capteurs ET la BCR de référence
+sont optimisés au point `alpha = 1/P`. Pour vérifier que ce point est
+représentatif, on garde le sous-ensemble de `hist_m` capteurs du chemin glouton
+(même H, même sous-ensemble) et on tire `N` alphas
+~ Dirichlet(`dirichlet_alpha`) — la loi de `alpha_reel` — en calculant
+`trace(BCR)` pour chacun. L'histogramme (`schemas/histo_bcr_alpha.png`) montre
+la distribution des `trace(BCR)` obtenues, avec la référence `alpha = 1/P` en
+ligne verticale : si elle est au centre, 1/P est représentatif ; si elle est
+dans une queue, la BCR à 1/P est optimiste ou pessimiste pour un alpha
+quelconque. Le tableau texte donne moyenne, médiane, quantiles 10 %/90 % et la
+fraction de tirages au-dessus/en-dessous de la référence :
+
+```bash
+uv run sdas --hist 1000 --hist-m 20    # histogramme à 20 capteurs, 1000 tirages
+uv run sdas --hist 500 --hist-m 10     # autre taille de sous-ensemble
+```
+
+**Pourquoi MCO et plus EMV Newton ?** L'EMV Newton-Raphson est **biaisé** à
+taille finie : la projection sur le simplexe (écrasement des composantes
+négatives vers 0, cf. les `1e-12` dans la sortie) introduit un biais
+conditionnel non négligeable, et `trace(Cov)` peut passer sous `trace(BCR)` —
+la CRLB (éq. (14)) ne borne que les estimateurs **sans biais**. Il est donc
+écarté des études par défaut (`methodes = ["lstsq"]` dans `config.toml`) et le
+graphe biais porte sur le **MCO**. Il reste disponible via
+`--methodes lstsq,emv_newton`.
+
+Les graphiques vont par défaut dans `schemas/bcr_vs_capteurs.png` (courbes BCR
+seules), `schemas/var_vs_capteurs.png` (variance empirique seule),
+`schemas/biais_vs_capteurs.png` (biais de l'estimateur étudié),
+`schemas/histo_bcr_alpha.png` (histogramme BCR à m fixés) et
+`schemas/comparaison_methodes.png` (comparaison des estimateurs) ; si
 plusieurs graphiques sont produits avec `--png out.png`, ils sont suffixés :
 `out-courbe.png`, `out-comparer.png`. Avec `fenetre = true`, **toutes les
 figures s'ouvrent en même temps à la fin** (un seul `plt.show()`) ;
@@ -144,8 +226,8 @@ uv run sdas --P 4 --M 12 --beta 0.3 --methode map --gamma 5   # H mal conditionn
 Newton) avec `alpha_estime`, `|erreur|` et EQM de chacun, puis **deux BCR côte à
 côte** : la BCR au vrai alpha (`h_r = H @ alpha_reel`) et la **BCR indépendante
 de alpha**, évaluée au point `alpha = (1/P, ..., 1/P)` donc `h_r0 = H @ (1/P)`
-(= moyenne des colonnes de H) — c'est la BCR de référence utilisée par `--stats`
-pour comparer les performances des estimateurs. Pour chacune :
+(= moyenne des colonnes de H) — c'est la BCR de référence affichée sur les
+graphiques (seul usage du 1/P : évaluer la BCR). Pour chacune :
 `écart-type minimal de alpha_p = sqrt(diag BCR)` (éq. (14)) et `trace(BCR)` /
 `trace(BCR contrainte)` (bornes sur l'EQM, éq. (14)/(16) — explications dans
 [`theorie_estimation.md`](theorie_estimation.md)). Les vecteurs
@@ -153,13 +235,16 @@ longs (`h_r`, `x` à M=100) sont tronqués, les matrices P×P ne s'affichent que
 P ≤ 6.
 
 **Comparer les deux estimateurs du TP** (`--comparer N`, Monte-Carlo de N
-simulations, défaut 200) : **MCO (moindres carrés)** et **EMV Newton-Raphson
-(init. MCO)** — tableau avec **biais** (`||E[alpha_estime − alpha_reel]||`),
-**variance** de l'erreur et EQM (= Var + biais²), confrontés à `trace(BCR)`
-(éq. (14)) et `trace(BCR contrainte)` (éq. (16)). Le graphe a deux panneaux,
-avec **barres d'erreur = erreur standard Monte-Carlo** (`se = écart-type/sqrt(N)`)
-sur chacun : **biais** par estimateur (0 = sans biais → on peut se référer à la
-BCR) et **variance empirique vs BCR** :
+simulations, défaut 200 — augmenter N resserre les barres en σ/√N) : **MCO
+(moindres carrés)** et **EMV Newton-Raphson (init. MCO)** — tableau avec **biais**
+(`||E[alpha_estime − alpha_reel]||` = norme du **vecteur** de biais, P
+composantes), **variance** de l'erreur et EQM (= Var + ||biais||²), confrontés
+à `trace(BCR)` (éq. (14)) et `trace(BCR contrainte)` (éq. (16)). Le graphe a
+**deux panneaux**, avec **barres d'erreur = erreur standard σ/√N**
+(`σ_chapeau/√N`) : ① la **norme du vecteur de biais** `||biais||` par estimateur
+(le biais est un vecteur de P composantes `biais_p = E[alpha_hat_p] −
+alpha_reel_p` ; 0 = sans biais → on peut se référer à la BCR), ② la **variance
+empirique vs BCR** (trace(Cov) vs trace(BCR)) :
 
 ```bash
 uv run sdas --P 10 --M 100 --comparer 200                          # MCO + EMV Newton
@@ -168,14 +253,17 @@ uv run sdas --P 10 --M 100 --comparer 50 --png comp.png              # PNG perso
 uv run sdas --P 4 --M 12 --comparer 50 --fenetre                   # fenêtre interactive
 ```
 
-**Espérance et variance des estimateurs vs BCR** (`--stats N`, défaut 200,
-théorie dans [`theorie_estimation.md`](theorie_estimation.md)) : `alpha_reel`
-fixé à `1/P`, seuls `H` et `x` varient ; tableau `E[alpha_hat] | Var(alpha_hat) |
-E[BCR_pp]` par composante (éq. (14) : `Var >= BCR_pp`) pour **MCO** et **EMV
-Newton-Raphson**, + graphique en barres `Var empirique` vs ligne `E[BCR_pp]` :
+**Espérance et variance des estimateurs vs BCR** (`--stats N`, défaut 1000 dans
+`config.toml`, théorie dans [`theorie_estimation.md`](theorie_estimation.md)) :
+`alpha_reel` fixé à `1/P` (l'estimateur ne « voit » jamais alpha : le fixer sert
+juste à mesurer sa variance propre en un point contrôlé), seuls `H` et `x`
+varient ; tableau `E[alpha_hat] | Var(alpha_hat) | E[BCR_pp]` par composante
+(éq. (14) : `Var >= BCR_pp`, vérifiée rigoureusement au même point alpha) pour
+**MCO** et **EMV Newton-Raphson**, + graphique en barres `Var empirique` (trace de la covariance) vs
+ligne `E[BCR_pp]` :
 
 ```bash
-uv run sdas --stats 200        # MCO + EMV Newton, 200 simulations (alpha_reel fixé)
+uv run sdas --stats 200        # MCO + EMV Newton, 200 simulations (alpha_reel fixé = 1/P)
 ```
 
 ## Paramètres de la simulation

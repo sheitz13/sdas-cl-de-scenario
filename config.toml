@@ -23,11 +23,21 @@ retirer = 0           # retrait glouton de K capteurs + BCR après retrait
 critere = "h_r"       # critère de retrait : h_r | trace | det | lambda_max
 courbe_bcr = false    # courbe BCR exhaustive, toutes possibilités (M <= 18)
 courbe_glouton = true # courbe BCR le long du retrait glouton (tout M, ex. M=100)
-comparer = 200        # compare les estimateurs sur N simulations Monte-Carlo
+comparer = 2000        # compare les estimateurs sur N simulations Monte-Carlo
 oracle = 0            # classement oracle des capteurs (EQM empirique sans chacun), 0 = off
-stats = 1000           # stats Monte-Carlo de MCO et EMV Newton (E, Var vs BCR) -> 3e graphe
+stats = 1000           # stats Monte-Carlo de MCO et EMV Newton (E, Var vs BCR, alpha fixé = 1/P)
+                       # -> graphe schemas/stats_estimateurs.png (0 = off)
 var_mc = 30           # tirages de bruit par étape pour la variance le long du retrait glouton
-methodes = ["lstsq", "emv_newton"]  # estimateurs comparés par --comparer (MCO + EMV Newton)
+methodes = ["lstsq"]  # estimateur étudié : MCO (l'EMV Newton est biaisé -> non étudié)
+# courbes affichées sur les graphes --courbe-glouton : "bcr_1p" = trace(BCR) alpha = 1/P
+# (indépendante de alpha — SEULE courbe BCR affichée par défaut), "bcr_reel" = trace(BCR)
+# alpha_reel (même chemin, à la demande), "var" = trace(Cov) des estimateurs vs
+# trace(BCR) alpha=1/P, "biais" = biais de l'estimateur étudié (MCO) ± 1σ
+# (var et biais nécessitent var_mc > 0)
+courbes = ["bcr_1p", "var", "biais"]
+hist = 1000           # histogramme de trace(BCR) à hist_m capteurs sur N tirages de alpha,
+                      # comparé à la référence alpha = 1/P (0 = off)
+hist_m = 20           # nb de capteurs conservés pour l'histogramme (P <= hist_m <= M)
 
 [affichage]
 png = ""              # chemin du PNG ("" = défaut schemas/*.png)

@@ -71,7 +71,33 @@ def test_cli_comparer_produit_tableau_et_png(tmp_path, capsys):
     assert "Comparaison des estimateurs sur 5 simulations" in out
     assert "MCO (moindres carrés)" in out or "EMV Newton-Raphson (init. MCO)" in out
     assert "trace(BCR contrainte), éq. (16)" in out
+    assert "±σ/√N" in out  # le tableau texte utilise σ/√N (et plus "±std")
     assert "Figure sauvegardée dans" in out
+
+
+def test_graphe_comparaison_labels_sigma_et_titres_simples():
+    """Graphe --comparer : barres ± σ/√N (et plus 'se'), titres simplifiés."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from sdas.cli import tracer_barres_comparaison
+    from sdas.experiments import comparer_methodes
+
+    config = SimulationConfig(P=3, M=6)
+    comp = comparer_methodes(config, methodes=("lstsq", "emv_newton"), n_simulations=5, seed=42)
+    fig = tracer_barres_comparaison(comp)
+    titres = [ax.get_title() for ax in fig.axes]
+    assert len(fig.axes) == 2  # 2 panneaux : norme du vecteur biais + Var vs BCR
+    assert "Norme du vecteur de biais" in titres[0] and "3 composantes" in titres[0]
+    assert titres[1] == "Variance vs BCR"
+    assert fig._suptitle.get_text() == "Estimateurs vs BCR — 5 sims (P=3, M=6)"
+    labels = [t.get_text() for ax in fig.axes for t in ax.get_legend().get_texts()]
+    assert "||biais|| ± σ/√N" in labels  # panneau 1 : norme EXPLICITE du vecteur de biais
+    assert any(lbl.startswith("Var ± σ/√N") for lbl in labels)
+    assert not any("se" in lbl for lbl in labels)  # plus de « se » dans les légendes
+    plt.close(fig)
 
 
 def test_oracle_reproductible_et_coherent():
@@ -104,22 +130,91 @@ def test_courbe_bcr_et_variance_glouton():
 
     config = SimulationConfig(P=3, M=6)
     H = sample_H(config, np.random.default_rng(0))
-    pts_bcr, pts_stats, alpha_fixe = courbe_bcr_et_variance_glouton(
-        H, critere="h_r", n_bruits=4, seed=42
+    alpha_reel = np.array([0.5, 0.3, 0.2])
+    pts_bcr, pts_bcr_reel, pts_stats = courbe_bcr_et_variance_glouton(
+        H, critere="h_r", n_bruits=4, seed=42, alpha_reel=alpha_reel
     )
-    _, pts_stats2, _ = courbe_bcr_et_variance_glouton(H, critere="h_r", n_bruits=4, seed=42)
+    _, _, pts_stats2 = courbe_bcr_et_variance_glouton(
+        H, critere="h_r", n_bruits=4, seed=42, alpha_reel=alpha_reel
+    )
     assert [m for m, _ in pts_bcr] == [6, 5, 4, 3]  # de M à P
     assert [m for m, _ in pts_stats] == [6, 5, 4, 3]
-    assert np.allclose(alpha_fixe, np.full(3, 1 / 3))  # alpha_reel fixé
+    # points_bcr = trace(BCR) alpha = 1/P : >= 0, croissant vers m = P
+    assert all(v >= 0 for _, v in pts_bcr)
+    assert pts_bcr[-1][1] > pts_bcr[0][1]
+    # courbe BCR alpha_reel sur le MÊME chemin : mêmes m, valeurs en général différentes
+    assert [m for m, _ in pts_bcr_reel] == [6, 5, 4, 3]
+    assert any(
+        not np.isclose(v1, v2) for (_, v1), (_, v2) in zip(pts_bcr, pts_bcr_reel, strict=True)
+    )
     for (_, d1), (_, d2) in zip(pts_stats, pts_stats2, strict=True):  # reproductible
         assert d1 == d2
     for _, d in pts_stats:
         assert set(d) == {"lstsq", "emv_newton"}
         for m in d:
-            assert set(d[m]) == {"var", "se_var", "biais"}
-            assert d[m]["var"] >= -1e-12 and d[m]["se_var"] >= 0 and d[m]["biais"] >= 0
+            assert set(d[m]) == {"var", "se_var", "biais", "se_biais"}
+            assert d[m]["var"] >= -1e-12 and d[m]["se_var"] >= 0
+            assert d[m]["biais"] >= 0 and d[m]["se_biais"] >= 0
+    # la variance/biais sont mesurés à alpha_reel : changer alpha_reel change le biais
+    _, _, ps_autre = courbe_bcr_et_variance_glouton(
+        H, critere="h_r", n_bruits=4, seed=42, alpha_reel=np.full(3, 1 / 3)
+    )
+    biais1 = [d["lstsq"]["biais"] for _, d in pts_stats]
+    biais2 = [d["lstsq"]["biais"] for _, d in ps_autre]
+    assert any(not np.isclose(b1, b2) for b1, b2 in zip(biais1, biais2, strict=True))
+    # n_bruits = 0 -> pas de stats, alpha_reel non requis ; pas de courbe BCR réelle
+    p, pr, ps = courbe_bcr_et_variance_glouton(H, n_bruits=0)
+    assert ps is None and pr is None and [m for m, _ in p] == [6, 5, 4, 3]
+    # alpha_reel REQUIS pour mesurer la variance empirique
+    with pytest.raises(ValueError, match="alpha_reel"):
+        courbe_bcr_et_variance_glouton(H, n_bruits=4)
     with pytest.raises(ValueError, match="n_bruits"):
-        courbe_bcr_et_variance_glouton(H, n_bruits=0)
+        courbe_bcr_et_variance_glouton(H, n_bruits=-1)
+
+
+def test_histogramme_bcr_alpha():
+    """Histogramme trace(BCR) à m fixés : sous-ensemble du chemin glouton, reproductible."""
+    from sdas.capteurs import chemin_glouton, valeur_critere
+    from sdas.experiments import histogramme_bcr_alpha
+    from sdas.model import cramer_rao_bound
+    from sdas.simulation import sample_H
+
+    config = SimulationConfig(P=3, M=8)
+    H = sample_H(config, np.random.default_rng(0))
+    alpha_1p = np.full(3, 1.0 / 3)
+    hist = histogramme_bcr_alpha(H, critere="h_r", m=5, dirichlet_alpha=1.0, n_tirages=50, seed=42)
+    hist2 = histogramme_bcr_alpha(H, m=5, n_tirages=50, seed=42)
+    assert hist.sous_ensemble == hist2.sous_ensemble
+    assert np.array_equal(hist.valeurs, hist2.valeurs)  # reproductible avec seed
+    # sous-ensemble = celui du chemin glouton (piloté par alpha = 1/P) à m = 5
+    chemin = chemin_glouton(H, H @ alpha_1p, critere="h_r")
+    assert hist.sous_ensemble == chemin[8 - 5]
+    # référence = trace(BCR) au point alpha = 1/P sur ce sous-ensemble
+    S = np.asarray(hist.sous_ensemble)
+    ref = valeur_critere(H, cramer_rao_bound(H[S], (H @ alpha_1p)[S]), "trace")
+    assert np.isclose(hist.bcr_1p, ref)
+    assert hist.valeurs.shape == (50,)
+    assert (hist.valeurs > 0).all()
+    assert hist.n_tirages == 50 and hist.m == 5
+    with pytest.raises(ValueError, match="n_tirages"):
+        histogramme_bcr_alpha(H, n_tirages=0)
+    with pytest.raises(ValueError, match="m="):
+        histogramme_bcr_alpha(H, m=2)  # m < P
+
+
+def test_cli_hist_produit_png_et_tableau(tmp_path, capsys):
+    """--hist N --hist-m M : PNG histogramme + tableau texte avec la référence 1/P."""
+    png = tmp_path / "histo.png"
+    rc = main(["--P", "3", "--M", "8", "--hist", "50", "--hist-m", "5", "--png", str(png)])
+    assert rc == 0
+    assert png.exists() and png.stat().st_size > 0
+    out = capsys.readouterr().out
+    assert "Histogramme trace(BCR) à m=5 capteurs" in out
+    assert "référence alpha = 1/P" in out
+    assert "fraction de tirages > référence" in out
+    assert "Figure sauvegardée dans" in out
+    with pytest.raises(SystemExit, match="m="):
+        main(["--P", "3", "--M", "8", "--hist", "10", "--hist-m", "2"])
 
 
 def test_stats_reproductible_et_coherent():

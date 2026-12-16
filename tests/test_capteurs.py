@@ -5,10 +5,12 @@ import pytest
 
 from sdas.capteurs import (
     bcr_sans_capteur,
+    chemin_glouton,
     classement_capteurs,
     contribution_fisher,
     courbe_bcr_exhaustive,
     courbe_bcr_gloutonne,
+    courbe_bcr_sur_chemin,
     retrait_glouton,
     valeur_critere,
 )
@@ -138,6 +140,25 @@ def test_courbe_bcr_gloutonne_coherente_avec_retrait_glouton():
         H_r, h_r_r, _ = retrait_glouton(data.H, data.h_r, k=8 - 3, critere=critere)
         bcr_f = cramer_rao_bound(H_r, h_r_r)
         assert np.isclose(points[-1][1], valeur_critere(data.H, bcr_f, critere))
+
+
+def test_chemin_glouton_et_courbe_sur_chemin_deux_h_r():
+    """chemin_glouton + courbe_bcr_sur_chemin : deux h_r évalués sur le MÊME chemin."""
+    data = _data(P=3, M=8)
+    H = data.H
+    chemin = chemin_glouton(H, data.h_r, critere="h_r")
+    # tailles décroissantes de M à P, chaque étape retire un capteur
+    assert [len(s) for s in chemin] == [8, 7, 6, 5, 4, 3]
+    # courbe_bcr_gloutonne == courbe sur le chemin avec le même h_r
+    assert courbe_bcr_gloutonne(H, data.h_r, critere="h_r") == courbe_bcr_sur_chemin(
+        H, chemin, data.h_r, critere="h_r"
+    )
+    # même chemin, autre h_r (alpha = 1/P) : mêmes m, valeurs comparables/différentes
+    h_r0 = H @ np.full(3, 1.0 / 3)
+    pts0 = courbe_bcr_sur_chemin(H, chemin, h_r0, critere="h_r")
+    pts_reel = courbe_bcr_sur_chemin(H, chemin, data.h_r, critere="h_r")
+    assert [m for m, _ in pts0] == [m for m, _ in pts_reel] == [8, 7, 6, 5, 4, 3]
+    assert any(not np.isclose(v0, vr) for (_, v0), (_, vr) in zip(pts0, pts_reel, strict=True))
 
 
 def test_monte_carlo_classement_avec_seed_reproductible_sans_seed_different():

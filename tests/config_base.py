@@ -25,6 +25,9 @@ oracle = 0
 stats = 0
 var_mc = 0
 methodes = ["lstsq", "emv_newton"]
+courbes = ["bcr_1p", "bcr_reel", "var", "biais"]
+hist = 0
+hist_m = 20
 
 [affichage]
 png = ""
